@@ -44,6 +44,7 @@ from typing_extensions import Protocol, TypedDict
 import re
 
 from reynir import TOK, Sentence, Tok, correct_spaces
+from reynir.bindb import GreynirBin
 from reynir.binparser import BIN_Terminal, BIN_Token
 from reynir.fastparser import Node, ParseForestNavigator
 from reynir.settings import VerbSubjects
@@ -83,6 +84,13 @@ class CastFunction(Protocol):
 
 # Case name prefixes
 CASE_NAMES = {"nf": "nefni", "þf": "þol", "þgf": "þágu", "ef": "eignar"}
+
+# The marks of the cases in the inflection strings of BÍN
+BIN_CASE_MARKS = {"nf": "NF", "þf": "ÞF", "þgf": "ÞGF", "ef": "EF"}
+
+# The categories of place names in BÍN: place names, street names, farm
+# names, villages, countries and foreign place names
+PLACE_NAME_FL = frozenset(("örn", "göt", "bær", "þor", "lönd", "erl"))
 
 # Adjective inflection variants other than case, kept unchanged when
 # suggesting a corrected case form. Note that strong/weak declension
@@ -746,6 +754,23 @@ class ErrorFinder(ParseForestNavigator):
             suggest=suggest,
         )
 
+    @staticmethod
+    def _is_place_name_in_case(token: Tok, case: str) -> bool:
+        """Return True if the token is a person name of one word, and that
+        word is also a form of a place name in the given case. The tokenizer
+        makes a person name token of a word that is a first name in BÍN,
+        and its other readings are then out of the parser's sight: 'Lundi'
+        is a first name in the nominative, but in 'Hún býr í Lundi' it is
+        the dative of the place name 'Lundur', and not an error."""
+        if token.kind != TOK.PERSON or " " in token.txt:
+            return False
+        mark = BIN_CASE_MARKS.get(case)
+        if mark is None:
+            return False
+        _, meanings = GreynirBin.get_db().lookup_g(token.txt)
+        # Note: an entry can be in more than one category ('bær,erl')
+        return any(mark in m.beyging and not PLACE_NAME_FL.isdisjoint(m.fl.split(",")) for m in meanings)
+
     def VillaFsMeðFallstjórn(self, txt: str, variants: str, node: Node) -> Optional[AnnotationDict]:
         # Forsetningin z á að stýra x-falli en ekki y-falli
         tnode = self._terminal_nodes[node.start]
@@ -764,6 +789,10 @@ class ErrorFinder(ParseForestNavigator):
                 # Avoid suggesting the original text
                 return None
             start, end = obj.span
+            if start == end and self._is_place_name_in_case(self._tokens[start], variants):
+                # The word is already in the right case, as a place name
+                # and not the person name that it was taken for
+                return None
             return AnnotationDict(
                 text="Á sennilega að vera '{0}'".format(correct_np),
                 detail=(

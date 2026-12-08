@@ -1115,6 +1115,25 @@ def test_NP_agreement(verbose=False):
     # check_sentence(api, s, [(2, 2, "P_NT_Einhver")])
 
 
+def test_preposition_place_name_is_not_person(verbose=False):
+    # 'Lundi' is a first name in the nominative (in BÍN since islenska-data
+    # 5.0.1), which the tokenizer makes a person name of, but here it is the
+    # dative of the place name 'Lundur': the suggestion was 'Lunda'
+    check_sentence(api, "Hún býr í Lundi.", [])
+    check_sentence(api, "Hann kom frá Lundi í gær.", [])
+    check_sentence(api, "Guðrún frá Lundi skrifaði Dalalíf.", [])
+    # The same goes for 'Ögri' (the farm Ögur) and 'Eyja' (Vestmannaeyjar),
+    # where the suggestions were 'Ögra' and 'Eyju'
+    check_sentence(api, "Þau Ari bjuggu alla tíð í Ögri.", [])
+    check_sentence(api, "Hundrað manns komu með Herjólfi til Eyja undir morgun.", [])
+    # A person name that has no reading in the case of the preposition
+    # is still an error...
+    check_sentence(api, "Hann talaði við Sigurður.", [(3, 3, "P_NT_FsMeðFallstjórn")])
+    # ...and so is one whose only such reading is not a place name
+    # ('Pál' is an alternative dative of the company name 'Páll' in BÍN)
+    check_sentence(api, "Magnús tók við af Pál.", [(4, 4, "P_NT_FsMeðFallstjórn")])
+
+
 def test_number_agreement(verbose=False):
     # Tala
     s = "Fleiri en einn slasaðist í árekstrinum."
