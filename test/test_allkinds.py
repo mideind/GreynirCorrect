@@ -1420,6 +1420,53 @@ def test_tense_mood(verbose=False):
     check_sentence(api, s, [(6, 6, "P_MOOD_ACK")])
     s = "Hann kemur ef hann geti."
     check_sentence(api, s, [(4, 4, "P_MOOD_COND")])
+    # Indicative in an 'að' clause after a verb of belief, hope, wish or doubt
+    for s, ix, suggest in (
+        ("Ég vona að þú kemur í afmælið mitt.", 4, "komir"),
+        ("Ég held að hann er heima.", 4, "sé"),
+        ("Ég hélt að hann var heima.", 4, "væri"),  # Past tense governing verb
+        ("Ég hélt að hann er heima.", 4, "væri"),
+        ("Hún hélt að hann kom ekki.", 4, "kæmi"),
+        ("Heldur þú að hann er heima?", 4, "sé"),
+        ("Ég held ekki að hann er heima.", 5, "sé"),
+        ("Ég hafði haldið að hann var heima.", 5, "væri"),
+        ("Ég held að maðurinn sem kom í gær er veikur.", 7, "sé"),
+        ("Ég held að hann kemst ekki.", 4, "komist"),
+        ("Lögreglan telur að maðurinn er látinn.", 4, "sé"),
+        ("Ég vil að þú kemur.", 4, "komir"),
+        ("Ég vonast til að hann kemur.", 5, "komi"),
+        ("Ég efast um að hann veit það.", 5, "viti"),
+        ("Búist er við að veðrið verður gott.", 5, "verði"),
+        ("Ég bjóst við að hann kemur.", 5, "kæmi"),
+        ("Ég held að hann var heima í gær.", 4, None),  # 'hafi verið'
+        ("Ég vona að þú hefur það gott.", 4, None),  # 'hafa' or 'hefja'
+    ):
+        check_sentence(api, s, [(ix, ix, "P_MOOD_THT")])
+        a = api.correct(s).sentences[0].annotations[0]
+        assert a.suggest == suggest, s
+    for s in (
+        "Ég held að hann sé heima.",
+        "Ég vona að þú komir í afmælið mitt.",
+        # Forms that are also subjunctive
+        "Ég vona að við komum.",
+        "Ég hélt að hann talaði.",
+        # A verb in a clause nested in the 'að' clause
+        "Ég held að maðurinn sem kom í gær sé veikur.",
+        "Ég held að hann viti að hún er heima.",
+        # Other senses of 'halda' and verbs that take the indicative
+        "Hann heldur því fram að jörðin er flöt.",
+        "Hann heldur fram að jörðin er flöt.",
+        "Hann hélt að sér höndum.",
+        "Haltu að þér höndum.",
+        "Ég veit að hann er heima.",
+        "Svo vildi til að hann var heima.",
+        "Ég tel víst að hann kemur.",
+        "Ég efast ekki um að hann kemur.",
+        "Ég vona það.",
+        # The conjunction 'heldur', parsed as a verb
+        "Það þýðir ekki að allt sé verra, heldur að við erum virkari.",
+    ):
+        check_sentence(api, s, [])
     # s = "Hún kemur ef það sé gott veður."
     # check_sentence(api, s, [(2, 7, "P_NT_TíðHáttur")])     # TODO villan finnst ekki, eftir að útfæra
     # s = "Hún segir að veðrið var gott í dag."

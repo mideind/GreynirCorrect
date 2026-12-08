@@ -2011,6 +2011,193 @@ class PatternMatcher:
             )
         )
 
+    # Verbs of belief, hope, wish and doubt whose 'að' clause object takes
+    # the subjunctive: 'Ég held að hann sé heima', not 'er'. Verbs of
+    # knowledge and perception (vita, sjá, heyra, muna) take the indicative,
+    # and verbs of saying (segja) and of fear or suspicion (óttast, gruna)
+    # take either, so they are not listed.
+    MOOD_THT_VERBS = frozenset(("halda", "vona", "telja", "álíta", "vilja"))
+    # Middle voice verbs whose 'að' clause is the object of a preposition:
+    # 'vonast til að', 'efast um að', 'búast við að'
+    MOOD_THT_MM_VERBS = {"vona": "til", "efa": "um", "búa": "við"}
+
+    def mood_tht(self, match: SimpleTree) -> None:
+        """Indicative mood is used instead of subjunctive in an 'að' clause
+        that is the complement of a verb such as 'halda' or 'vona'"""
+
+        def finite_verb(vp: SimpleTree) -> Optional[SimpleTree]:
+            """Return the first verb of a verb phrase, looking into
+            auxiliary and nested verb phrases but not into clauses"""
+            for c in vp.children:
+                if c.is_terminal:
+                    if c.tcat == "so":
+                        return c
+                elif c.tag in ("VP", "VP-AUX"):
+                    v = finite_verb(c)
+                    if v is not None:
+                        return v
+            return None
+
+        def subj_words(node: SimpleTree) -> Iterable[SimpleTree]:
+            """Yield the words of a phrase, except those in nested clauses"""
+            for c in node.children:
+                if c.is_terminal:
+                    yield c
+                elif not (c.tag or "").startswith(("CP", "IP")):
+                    yield from subj_words(c)
+
+        children = list(match.children)
+        for i, node in enumerate(children):
+            # Find the 'að' clause and the verb that governs it
+            cp: Optional[SimpleTree] = None
+            if node.tag == "CP-THT-OBJ":
+                # 'Ég held að ...'
+                cp = node
+                prep = ""
+            elif node.tag == "PP":
+                # 'Ég vonast til að ...'
+                pc = list(node.children)
+                if len(pc) != 2 or pc[0].tag != "P" or pc[1].tag != "CP-THT":
+                    continue
+                cp = pc[1]
+                prep = pc[0].text.lower()
+            else:
+                continue
+            # The governing verb is in the nearest verb phrase before the clause;
+            # only adverbs, a subject ('Heldur þú að ...') and, for the
+            # prepositional form, an auxiliary ('Búist er við að ...') may intervene
+            matrix: Optional[SimpleTree] = None
+            has_subject = False
+            for prev in reversed(children[:i]):
+                if prev.tag == "VP":
+                    matrix = finite_verb(prev)
+                    break
+                if prev.tag == "NP-SUBJ":
+                    has_subject = True
+                if prev.tag in ("ADVP", "NP-SUBJ") or (prep and prev.tag == "VP-AUX"):
+                    continue
+                break
+            if matrix is None:
+                continue
+            if prep:
+                if "mm" not in matrix.all_variants or self.MOOD_THT_MM_VERBS.get(matrix.lemma) != prep:
+                    continue
+            elif "mm" in matrix.all_variants or matrix.lemma not in self.MOOD_THT_VERBS:
+                continue
+            # The governing verb must have a subject, before it or after it
+            # ('Heldur þú að ...'), or be a passive ('Búist er við að ...').
+            # This excludes misparses such as the conjunction 'heldur' as a
+            # verb in 'Það þýðir ekki X, heldur að við erum virkari'.
+            if not has_subject and "sagnb" not in matrix.all_variants:
+                prev_node: Optional[SimpleTree] = None
+                if match.parent is not None:
+                    for c in match.parent.children:
+                        if c.span == match.span:
+                            break
+                        if c.tag != "ADVP":
+                            prev_node = c
+                if prev_node is None or prev_node.tag != "NP-SUBJ":
+                    continue
+            if prep == "um" and any(
+                t.txt.lower() in ("ekki", "ekkert", "aldrei", "enginn", "engin", "engan", "engum", "engir")
+                for t in self._tokens[: cp.span[0]]
+            ):
+                # 'Ég efast ekki um að hann kemur' states a certainty
+                continue
+            # The clause must be 'að' followed by a full clause; adverbs before
+            # 'að' belong to the governing verb ('Ég held ekki að ...')
+            cpc = list(cp.children)
+            ix = next((j for j, c in enumerate(cpc) if c.tag == "C"), -1)
+            if ix < 0 or cpc[ix].text.lower() != "að" or ix + 1 >= len(cpc) or cpc[ix + 1].tag != "IP":
+                continue
+            if any(c.tag != "ADVP" or "víst" in c.text.lower().split() for c in cpc[:ix]):
+                # 'Ég tel víst að ...' states a certainty rather than a belief
+                continue
+            # The clause must begin with its subject and then its verb phrase
+            # ('að hann er heima'). Only the finite verb of the clause itself is
+            # checked: not one in a clause nested within it ('Ég held að maðurinn
+            # sem kom sé veikur'), and only the first of coordinated verbs.
+            ipc = [c for c in cpc[ix + 1].children if c.tag != "ADVP"]
+            if len(ipc) < 2 or ipc[0].tag != "NP-SUBJ" or ipc[1].tag != "VP":
+                continue
+            # A subject that contains a subjunctive verb, or a word outside a
+            # clause nested in it that can be a subjunctive verb in the third
+            # person, is usually a misparse that has swallowed the verb of the
+            # clause ('að það væri lágmarkskrafa að ...' with 'væri' as a noun,
+            # 'að það sé ljóst ... að fólki getur orðið á' with 'það sé ljóst'
+            # as a conditional clause). Second person plural forms are common
+            # nouns ('veðrið').
+            if any(t.is_terminal and t.tcat == "so" and "vh" in t.all_variants for t in ipc[0].descendants):
+                continue
+            if any(
+                m.ofl == "so" and {"VH", "3P"} <= set(m.mark.split("-"))
+                for t in subj_words(ipc[0])
+                for m in BIN.lookup(t.text.lower())[1]
+            ):
+                continue
+            so = finite_verb(ipc[1])
+            if so is None or "fh" not in so.all_variants:
+                continue
+            so_text = so.text.lower()
+            # The parser picks one terminal for a word form that is both
+            # indicative and subjunctive ('við komum', 'hann talaði'):
+            # such forms are correct and must not be flagged
+            meanings = [m for m in BIN.lookup(so_text)[1] if m.ofl == "so"]
+            if not meanings or any("VH" in m.mark.split("-") for m in meanings):
+                continue
+            # An indicative form of more than one verb ('hefur': 'hafa' or
+            # 'hefja') is still wrong, but the parser's choice of verb may be,
+            # so it gets no suggestion
+            one_verb = len({m.ord for m in meanings if "FH" in m.mark.split("-")}) == 1
+            # Sequence of tenses: after a governing verb in the past tense,
+            # the past subjunctive ('Ég hélt að hann væri heima')
+            fin: Optional[SimpleTree] = matrix
+            if not ({"fh", "vh"} & set(matrix.all_variants)):
+                # Non-finite governing verb: the tense is that of the auxiliary
+                # ('Ég hafði haldið að ...')
+                fin = None
+                for prev in children[:i]:
+                    if prev.tag == "VP-AUX":
+                        fin = finite_verb(prev)
+            matrix_past = fin is not None and {"fh", "þt"} <= set(fin.all_variants)
+            variants = set(so.all_variants) - {"fh"}
+            variants.add("vh")
+            suggest: Optional[str] = None
+            if matrix_past:
+                variants -= {"nt"}
+                variants.add("þt")
+            text = f"Hér er réttara að nota viðtengingarhátt í stað '{so.text}'."
+            if one_verb and "þt" in variants and not matrix_past:
+                # 'Ég held að hann var heima' -> 'hafi verið': two words, and the
+                # verb's own adverbs may have to move, so give no suggestion
+                hafa = PatternMatcher.get_wordform("hafa", "hafa", "so", (variants - {"þt", "mm"}) | {"nt", "gm"})
+                voice = "mm" if "mm" in variants else "gm"
+                supine = PatternMatcher.get_wordform(so_text, so.lemma, "so", {"sagnb", voice})
+                if hafa and supine:
+                    text = f"Hér er réttara að nota viðtengingarhátt, t.d. '{hafa} {supine}' í stað '{so.text}'."
+            elif one_verb:
+                suggest = PatternMatcher.get_wordform(so_text, so.lemma, so.cat, variants)
+                if not suggest or suggest == so_text:
+                    continue
+                text = f"Hér er réttara að nota viðtengingarhátt sagnarinnar '{so.lemma}', þ.e. '{suggest}'."
+            detail = (
+                "Í skýringarsetningum á borð við 'Z' í dæminu 'X heldur að Z', "
+                "með sögnum sem tákna skoðun, von, ósk eða efa, á sögnin að vera "
+                "í viðtengingarhætti fremur en framsöguhætti."
+            )
+            start, end = so.span
+            self._ann.append(
+                Annotation(
+                    start=start,
+                    end=end,
+                    code="P_MOOD_THT",
+                    text=text,
+                    detail=detail,
+                    original=so.text,
+                    suggest=emulate_case(suggest, template=so.text) if suggest else None,
+                )
+            )
+
     def doubledefinite(self, match: SimpleTree) -> None:
         """A definite noun appears with a definite pronoun,
         e.g. 'þessi maðurinn'"""
@@ -3007,6 +3194,26 @@ class PatternMatcher:
                 frozenset(("til", "svo")),  # Trigger lemmas for this pattern
                 "CP-ADV-PURP > { IP >> {VP > so_fh} }",
                 lambda match: self.mood_ind("PURP", match),
+                None,
+            )
+        )
+        # 'Að' clause as the object of a verb of belief, hope or wish -
+        # skýringarsetning: 'Ég held að hann sé heima'
+        self.add_pattern(
+            (
+                self.MOOD_THT_VERBS,  # Trigger lemmas for this pattern
+                "VP > { VP CP-THT-OBJ }",
+                self.mood_tht,
+                None,
+            )
+        )
+        # ...and as the object of a preposition after a middle voice verb:
+        # 'Ég vonast til að hann komi', 'Búist er við að hann komi'
+        self.add_pattern(
+            (
+                frozenset(("vonast", "efast", "búast")),  # Trigger lemmas for this pattern
+                "(VP | IP) > { PP > { P CP-THT } }",
+                self.mood_tht,
                 None,
             )
         )
