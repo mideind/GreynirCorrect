@@ -347,6 +347,10 @@ class GreynirCorrect(Greynir):
                         # If this token is annotated with a spelling suggestion,
                         # do not add it unless it works grammatically
                         annotate = False
+                elif not t.keep_without_parse():
+                    # A correction of a valid word form that depends on
+                    # context, which we do not know without a parse
+                    annotate = False
                 if annotate:
                     a = Annotation(
                         start=ix,

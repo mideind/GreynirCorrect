@@ -385,6 +385,37 @@ def test_context_dependent_spelling_errors(verbose=False):
     assert g[5].error_code == "P_nn"  # enn
 
 
+def test_valid_forms_in_ritmyndir(verbose=False):
+    # Word forms that Ritmyndir marks as errors but that are correct BÍN forms
+    # in their own right are only flagged where the parse needs the correction
+    # 'hestana' is wrong only as a genitive (#73)
+    check_sentence(api, "Ég sá hestana í gær.", [])
+    check_sentence(api, "Ég veit ekkert um hestana.", [])
+    check_sentence(api, "Mamma spurði mig um hestana.", [])
+    check_sentence(api, "Við fórum að skoða hestana.", [])
+    s = "Þegar ég var lítill fannst mér alltaf skemmtilegast að horfa á hestana á sumrin."
+    check_sentence(api, s, [])
+    check_sentence(api, "Hann fór til hestana.", [(3, 3, "N4NN-END")])
+    check_sentence(api, "Ég sakna hestana.", [(2, 2, "N4NN-END")])
+    check_sentence(api, "Eigandi hestana var reiður.", [(1, 1, "N4NN-END")])
+    # 'vill' and 'sent' are wrong only in another person or gender
+    check_sentence(api, "Hann vill fara heim.", [])
+    check_sentence(api, "Kakan var sent heim.", [(2, 2, "BEYGVILLA")])
+    # 'fái' is a form of 'fá', not a typo for 'fáni'
+    check_sentence(api, "Ég vona að hann fái bréfið.", [])
+    # 'leyft' is wrong only as a form of 'leifa' (#74)
+    s = (
+        "Kennarinn sagði að þeim sem skiluðu verkefninu á réttum tíma "
+        "yrði leyft að velja sér efni í næstu ritgerð."
+    )
+    check_sentence(api, s, [])
+    check_sentence(api, "Hann hefur ekki leyft mér að fara.", [])
+    # Where the parse fits both, a form that is rare compared to the
+    # correction is taken to be a misspelling of it
+    check_sentence(api, "Þetta gerði honum kleyft að fara.", [(3, 3, "EY4EI")])
+    check_sentence(api, "Starfsmenn stofnunnar mættu.", [(1, 1, "NN4N-END")])
+
+
 def test_homophones(verbose=False):
     # ruglingsmengin
     s, g = check("Hann heyrði lágvært kvísl í myrkrinu.")
@@ -469,6 +500,17 @@ def test_rare_word_errors(verbose=False):
     # assert g[3].error_code == "W001/w"  # arða  # TODO ekki lengur sjaldgæft í Icegrams-líkaninu frá 2026 (148 dæmi)
     assert g[4].error_code == "W001/w"  # gluggs
     assert g[6].error_code == "W001/w"  # leists
+
+    # A suggestion of another form of the same word is a question of grammar:
+    # it is only made where the parse needs it (#75)
+    s = (
+        "Bóndinn sagði að ef sumarið yrði þurrt þyrfti hann að vökva túnin "
+        "á hverjum degi svo að grasið sprytti."
+    )
+    check_sentence(api, s, [])
+    check_sentence(api, "Hann vonaði að grasið sprytti.", [])
+    check_sentence(api, "Umfang truflananna liggur ekki fyrir.", [])
+    check_sentence(api, "Haft var samband við björgunarmiðstöðin í Nuuk.", [(4, 4, "W001/w")])
 
 
 def test_wrong_abbreviations(verbose=False):

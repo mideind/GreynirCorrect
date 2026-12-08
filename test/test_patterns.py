@@ -322,15 +322,15 @@ def test_verb_líst(api):
     # check_sentence(rc, s, [(2, 2, "P_WRONG_OP_FORM")])
     check_sentence(api, s, [(2, 2, "Ý4Í")])
     s = "Eins og fram hefur komið lýst mér vel á þetta."
-    check_sentence(api, s, [(5, 5, "Ý4Í")])
+    check_sentence(api, s, [(5, 5, "P_WRONG_OP_FORM")])
+    # 'lýst' is a correct form of 'lýsa': the Ritmyndir error 'lýst' -> 'líst'
+    # is only reported where the parse needs 'líst'
     s = "Jón hefur lýst sinni afstöðu til málsins."
-    # TODO: 'Corrected' at token-level, in the works to fix at sentence-level
-    # check_sentence(rc, s, [])
+    check_sentence(api, s, [])
     s = "Þegar leið á kvöldið var gangstéttin lýst með ljósum."
-    # check_sentence(rc, s, [], ignore_warnings=True)
-    # TODO: The following gets no annotation:
-    "Ég verð að segja að mér lýst ekkert á þetta."
-    check_sentence(api, s, [(6, 6, "Ý4Í")])
+    check_sentence(api, s, [])
+    # TODO: The following gets no annotation, as 'lýst' is parsed as an adjective:
+    # "Ég verð að segja að mér lýst ekkert á þetta."
 
 
 def test_dir_loc(api):
