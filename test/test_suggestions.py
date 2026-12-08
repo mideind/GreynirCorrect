@@ -113,7 +113,10 @@ def test_dir_loc_keeps_phrase(api: reynir_correct.GreynirCorrectAPI) -> None:
         ("Ég hitti hana inn í búðinni.", "inn í búðinni", "inni í búðinni", "Ég hitti hana inni í búðinni."),
         ("Út á túni voru börnin.", "Út á túni", "Úti á túni", "Úti á túni voru börnin."),
         # dir_loc_ut_um()
-        ("Hann var oft út um allt.", "út um allt", "úti um allt", "Hann var oft úti um allt."),
+        ("Hann var oft út um nætur.", "út um nætur", "úti um nætur", "Hann var oft úti um nætur."),
+        # dir_loc_everywhere()
+        ("Bækurnar voru út um allt.", "út um allt", "úti um allt", "Bækurnar voru úti um allt."),
+        ("Út um allan bæ var drasl.", "Út um allan bæ", "Úti um allan bæ", "Úti um allan bæ var drasl."),
         # dir_loc_simple(), where the span starts at the verb
         ("Þau eru niður í bæ.", "eru niður í bæ", "eru niðri í bæ", "Þau eru niðri í bæ."),
         # dir_loc_comp(), which was right
