@@ -385,6 +385,37 @@ def test_context_dependent_spelling_errors(verbose=False):
     assert g[5].error_code == "P_nn"  # enn
 
 
+def test_valid_forms_in_ritmyndir(verbose=False):
+    # Word forms that Ritmyndir marks as errors but that are correct BÍN forms
+    # in their own right are only flagged where the parse needs the correction
+    # 'hestana' is wrong only as a genitive (#73)
+    check_sentence(api, "Ég sá hestana í gær.", [])
+    check_sentence(api, "Ég veit ekkert um hestana.", [])
+    check_sentence(api, "Mamma spurði mig um hestana.", [])
+    check_sentence(api, "Við fórum að skoða hestana.", [])
+    s = "Þegar ég var lítill fannst mér alltaf skemmtilegast að horfa á hestana á sumrin."
+    check_sentence(api, s, [])
+    check_sentence(api, "Hann fór til hestana.", [(3, 3, "N4NN-END")])
+    check_sentence(api, "Ég sakna hestana.", [(2, 2, "N4NN-END")])
+    check_sentence(api, "Eigandi hestana var reiður.", [(1, 1, "N4NN-END")])
+    # 'vill' and 'sent' are wrong only in another person or gender
+    check_sentence(api, "Hann vill fara heim.", [])
+    check_sentence(api, "Kakan var sent heim.", [(2, 2, "BEYGVILLA")])
+    # 'fái' is a form of 'fá', not a typo for 'fáni'
+    check_sentence(api, "Ég vona að hann fái bréfið.", [])
+    # 'leyft' is wrong only as a form of 'leifa' (#74)
+    s = (
+        "Kennarinn sagði að þeim sem skiluðu verkefninu á réttum tíma "
+        "yrði leyft að velja sér efni í næstu ritgerð."
+    )
+    check_sentence(api, s, [])
+    check_sentence(api, "Hann hefur ekki leyft mér að fara.", [])
+    # Where the parse fits both, a form that is rare compared to the
+    # correction is taken to be a misspelling of it
+    check_sentence(api, "Þetta gerði honum kleyft að fara.", [(3, 3, "EY4EI")])
+    check_sentence(api, "Starfsmenn stofnunnar mættu.", [(1, 1, "NN4N-END")])
+
+
 def test_homophones(verbose=False):
     # ruglingsmengin
     s, g = check("Hann heyrði lágvært kvísl í myrkrinu.")
@@ -469,6 +500,17 @@ def test_rare_word_errors(verbose=False):
     # assert g[3].error_code == "W001/w"  # arða  # TODO ekki lengur sjaldgæft í Icegrams-líkaninu frá 2026 (148 dæmi)
     assert g[4].error_code == "W001/w"  # gluggs
     assert g[6].error_code == "W001/w"  # leists
+
+    # A suggestion of another form of the same word is a question of grammar:
+    # it is only made where the parse needs it (#75)
+    s = (
+        "Bóndinn sagði að ef sumarið yrði þurrt þyrfti hann að vökva túnin "
+        "á hverjum degi svo að grasið sprytti."
+    )
+    check_sentence(api, s, [])
+    check_sentence(api, "Hann vonaði að grasið sprytti.", [])
+    check_sentence(api, "Umfang truflananna liggur ekki fyrir.", [])
+    check_sentence(api, "Haft var samband við björgunarmiðstöðin í Nuuk.", [(4, 4, "W001/w")])
 
 
 def test_wrong_abbreviations(verbose=False):
@@ -1073,6 +1115,25 @@ def test_NP_agreement(verbose=False):
     # check_sentence(api, s, [(2, 2, "P_NT_Einhver")])
 
 
+def test_preposition_place_name_is_not_person(verbose=False):
+    # 'Lundi' is a first name in the nominative (in BÍN since islenska-data
+    # 5.0.1), which the tokenizer makes a person name of, but here it is the
+    # dative of the place name 'Lundur': the suggestion was 'Lunda'
+    check_sentence(api, "Hún býr í Lundi.", [])
+    check_sentence(api, "Hann kom frá Lundi í gær.", [])
+    check_sentence(api, "Guðrún frá Lundi skrifaði Dalalíf.", [])
+    # The same goes for 'Ögri' (the farm Ögur) and 'Eyja' (Vestmannaeyjar),
+    # where the suggestions were 'Ögra' and 'Eyju'
+    check_sentence(api, "Þau Ari bjuggu alla tíð í Ögri.", [])
+    check_sentence(api, "Hundrað manns komu með Herjólfi til Eyja undir morgun.", [])
+    # A person name that has no reading in the case of the preposition
+    # is still an error...
+    check_sentence(api, "Hann talaði við Sigurður.", [(3, 3, "P_NT_FsMeðFallstjórn")])
+    # ...and so is one whose only such reading is not a place name
+    # ('Pál' is an alternative dative of the company name 'Páll' in BÍN)
+    check_sentence(api, "Magnús tók við af Pál.", [(4, 4, "P_NT_FsMeðFallstjórn")])
+
+
 def test_number_agreement(verbose=False):
     # Tala
     s = "Fleiri en einn slasaðist í árekstrinum."
@@ -1133,11 +1194,66 @@ def test_verb_agreement(verbose=False):
 
 
 def test_hvor_annar(verbose=False):
-    # s = "Drengirnir héldu fast utan um hvorn annan."
-    # check_sentence(api, s, [(3, 7, "P_NT_HvorAnnar")])      # TODO engin villa greinist; eftir að útfæra villureglu
-    # s = "Hringirnir voru í hvorum öðrum."
-    # check_sentence(api, s, [(2, 5, "P_NT_HvorAnnar")])      # TODO engin villa greinist; eftir að útfæra villureglu
-    pass
+    # The reciprocal in the case of the object, not that of the subject
+    s = "Jón og Gunnar hjálpuðu hvorum öðrum með verkefnið."
+    check_sentence(api, s, [(4, 5, "P_NT_Gagnkvæmt/w")])
+    s = "Anna og Sigga sakna hvorrar annarrar."
+    check_sentence(api, s, [(4, 5, "P_NT_Gagnkvæmt/w")])
+    s = "Þær gáfu hvorri annarri gjafir."
+    check_sentence(api, s, [(2, 3, "P_NT_Gagnkvæmt/w")])
+    s = "Menn eru tilbúnir að bakka upp hvern annan."
+    check_sentence(api, s, [(6, 7, "P_NT_Gagnkvæmt/w")])
+    # A preposition in front of the reciprocal, not between its parts
+    s = "Systurnar tvær horfðu á hvora aðra og hlógu."
+    check_sentence(api, s, [(3, 5, "P_NT_GagnkvæmtFs/w")])
+    s = "Drengirnir héldu fast utan um hvorn annan."
+    check_sentence(api, s, [(3, 6, "P_NT_GagnkvæmtFs/w")])
+    s = "Hringirnir voru í hvorum öðrum."
+    check_sentence(api, s, [(2, 4, "P_NT_GagnkvæmtFs/w")])
+    # The standard forms
+    s = "Jón og Gunnar hjálpuðu hvor öðrum með verkefnið."
+    check_sentence(api, s, [])
+    s = "Tvíburarnir töluðu hvor við annan allt kvöldið."
+    check_sentence(api, s, [])
+    s = "Gestir sýndu hver öðrum virðingu."
+    check_sentence(api, s, [])
+    # The possessive is left alone
+    s = "Þeir lásu bækur hvors annars."
+    check_sentence(api, s, [])
+    # The subject is not in the nominative, so 'hvor' is not either
+    s = "Þeim líkar vel hvorum við annan."
+    check_sentence(api, s, [])
+    s = "Okkur þykir vænt um hvort annað."
+    check_sentence(api, s, [])
+    # An object may be the antecedent
+    s = "Ég kynnti mennina fyrir hvorum öðrum."
+    check_sentence(api, s, [])
+    # Questions, and 'annar hvor'
+    s = "Við hvern annan ætti hann að tala?"
+    check_sentence(api, s, [])
+    s = "Annar hvor þeirra kom."
+    check_sentence(api, s, [])
+    s = "Hann kemur annan hvern dag."
+    check_sentence(api, s, [])
+    # Not a reciprocal
+    s = "Hann talaði við hvern annan mann."
+    check_sentence(api, s, [])
+
+
+def test_correct_sentences_are_parsed(verbose=False):
+    # Correct sentences that were not parsed, and got E001 (issue #77):
+    # the reciprocal 'hvor öðrum' in its standard form...
+    for s in [
+        "Jón og Gunnar hjálpuðu hvor öðrum með verkefnið.",
+        "Anna og Sigga sakna hvor annarrar.",
+        "Vinirnir tveir treysta hvor öðrum.",
+        # ...and verbs with the clitic '-tu'
+        "Viltu rétta mér höndina?",
+        "Viltu sýna mér myndirnar?",
+        "Að sjálfsögðu máttu koma með.",
+        "Fyrst þú ert búinn að læra máttu fara út.",
+    ]:
+        check_sentence(api, s, [])
 
 
 def test_phrasing(verbose=False):
@@ -1213,6 +1329,76 @@ def test_verb_arguments(verbose=False):
     check_sentence(api, s, [(3, 3, "P_NT_FsMeðFallstjórn")])
 
 
+def test_vegna_case(verbose=False):
+    # 'vegna' governs the genitive. With another case after it, the
+    # reading of 'vegna' as a form of the adjective 'veginn' (or as an
+    # adverb) used to win over the error rule (issue #78).
+    check_sentence(api, "Leiknum var frestað vegna rigningu.", [(4, 4, "P_NT_FsMeðFallstjórn")])
+    result = api.correct("Leiknum var frestað vegna rigningu.")
+    a = result.sentences[0].annotations[0]
+    assert a.text == "Á sennilega að vera 'rigningar'"
+    assert a.suggest == "rigningar"
+    check_sentence(api, "Gatan var breikkuð vegna aukningu á umferð.", [(4, 6, "P_NT_FsMeðFallstjórn")])
+    check_sentence(api, "Skólanum var lokað vegna bilun í hitakerfinu.", [(4, 6, "P_NT_FsMeðFallstjórn")])
+    check_sentence(api, "Leiknum var frestað vegna mikla rigningu.", [(4, 5, "P_NT_FsMeðFallstjórn")])
+    check_sentence(api, "Leiknum var frestað vegna snjó.", [(4, 4, "P_NT_FsMeðFallstjórn")])
+    check_sentence(api, "Leiknum var frestað vegna Guðrún.", [(4, 4, "P_NT_FsMeðFallstjórn")])
+    # Where the noun agrees with 'vegna' as a form of the adjective 'veginn',
+    # the parser finds a reading without an error ('the weighed traffic' as
+    # the object of the verb); these are annotated by PatternMatcher.vegna_case()
+    for s, start, end, suggest in (
+        ("Ég kom of seint vegna umferðina.", 5, 5, "umferðarinnar"),
+        ("Vegna umferðina kom ég of seint.", 1, 1, "umferðarinnar"),
+        ("Hann missti vinnuna vegna kreppuna.", 4, 4, "kreppunnar"),
+        ("Leiknum var frestað vegna veðrið.", 4, 4, "veðursins"),
+        ("Við hættum við vegna storminn.", 4, 4, "stormsins"),
+        ("Hann komst ekki vegna vinnuna.", 4, 4, "vinnunnar"),
+        ("Ég kom of seint vegna mikla umferð.", 5, 6, "mikillar umferðar"),
+        ("Hún komst ekki vegna veiku börnin.", 4, 5, "veiku barnanna"),
+        # ...or reads 'vegna' as standing after a word that does not show
+        # its case ('heima vegna', as 'barnanna vegna')
+        ("Hún var heima vegna veikindum.", 4, 4, "veikinda"),
+        ("Hann var fjarverandi vegna veikindum.", 4, 4, "veikinda"),
+    ):
+        check_sentence(api, s, [(start, end, "P_NT_FsMeðFallstjórn")])
+        a = api.correct(s).sentences[0].annotations[0]
+        assert a.suggest == suggest
+        assert a.detail == "Forsetningin 'vegna' stýrir eignarfalli."
+    # Correct uses, including the postposed preposition, nouns whose
+    # genitive is the same as another case, the verb 'vegna' and names
+    for s in (
+        "Leiknum var frestað vegna rigningar.",
+        "Gatan var breikkuð vegna aukinnar umferðar.",
+        "Hún kom ekki vegna þess að hún var veik.",
+        "Fluginu var aflýst vegna veðurs.",
+        "Fundinum var frestað vegna hans.",
+        "Leiknum var frestað vegna mikillar rigningar í gær.",
+        "Hann var heima vegna veiki.",
+        "Hún grét vegna gleði.",
+        "Þess vegna fór hann heim.",
+        "Hvers vegna fór hann heim?",
+        "Hann spurði hvers vegna Jón kom ekki.",
+        "Mín vegna máttu fara.",
+        "Einhverra hluta vegna kom hann ekki.",
+        "Hann gerði þetta barnanna vegna.",
+        "Tré voru beggja vegna vegarins.",
+        "Honum vegnar vel í nýja starfinu.",
+        "Henni hefur vegnað vel.",
+        "Fundinum var frestað vegna Jóns.",
+        "Fundinum var frestað vegna Guðrúnar Helgadóttur.",
+        "Leiknum var frestað vegna Covid.",
+        "Ég kom of seint vegna umferðarinnar.",
+        "Hún var heima vegna veikinda.",
+        "Hann var fjarverandi vegna veikinda.",
+        "Öryggis vegna er börnum bannað að fara inn.",
+        "Hann spurði hvers vegna umferðin væri svona mikil.",
+        # 'vegna' as a form of the adjective 'veginn'
+        "Vextirnir miðast við vegna meðalvexti bankanna.",
+        "Vegna meðaltalið var hærra en í fyrra.",
+    ):
+        check_sentence(api, s, [])
+
+
 def test_complex_sentences(verbose=False):
     _ = (
         "Drengurinn dreif sig inn þegar hann heyrði í bjöllunni af því að hann "
@@ -1234,6 +1420,53 @@ def test_tense_mood(verbose=False):
     check_sentence(api, s, [(6, 6, "P_MOOD_ACK")])
     s = "Hann kemur ef hann geti."
     check_sentence(api, s, [(4, 4, "P_MOOD_COND")])
+    # Indicative in an 'að' clause after a verb of belief, hope, wish or doubt
+    for s, ix, suggest in (
+        ("Ég vona að þú kemur í afmælið mitt.", 4, "komir"),
+        ("Ég held að hann er heima.", 4, "sé"),
+        ("Ég hélt að hann var heima.", 4, "væri"),  # Past tense governing verb
+        ("Ég hélt að hann er heima.", 4, "væri"),
+        ("Hún hélt að hann kom ekki.", 4, "kæmi"),
+        ("Heldur þú að hann er heima?", 4, "sé"),
+        ("Ég held ekki að hann er heima.", 5, "sé"),
+        ("Ég hafði haldið að hann var heima.", 5, "væri"),
+        ("Ég held að maðurinn sem kom í gær er veikur.", 7, "sé"),
+        ("Ég held að hann kemst ekki.", 4, "komist"),
+        ("Lögreglan telur að maðurinn er látinn.", 4, "sé"),
+        ("Ég vil að þú kemur.", 4, "komir"),
+        ("Ég vonast til að hann kemur.", 5, "komi"),
+        ("Ég efast um að hann veit það.", 5, "viti"),
+        ("Búist er við að veðrið verður gott.", 5, "verði"),
+        ("Ég bjóst við að hann kemur.", 5, "kæmi"),
+        ("Ég held að hann var heima í gær.", 4, None),  # 'hafi verið'
+        ("Ég vona að þú hefur það gott.", 4, None),  # 'hafa' or 'hefja'
+    ):
+        check_sentence(api, s, [(ix, ix, "P_MOOD_THT")])
+        a = api.correct(s).sentences[0].annotations[0]
+        assert a.suggest == suggest, s
+    for s in (
+        "Ég held að hann sé heima.",
+        "Ég vona að þú komir í afmælið mitt.",
+        # Forms that are also subjunctive
+        "Ég vona að við komum.",
+        "Ég hélt að hann talaði.",
+        # A verb in a clause nested in the 'að' clause
+        "Ég held að maðurinn sem kom í gær sé veikur.",
+        "Ég held að hann viti að hún er heima.",
+        # Other senses of 'halda' and verbs that take the indicative
+        "Hann heldur því fram að jörðin er flöt.",
+        "Hann heldur fram að jörðin er flöt.",
+        "Hann hélt að sér höndum.",
+        "Haltu að þér höndum.",
+        "Ég veit að hann er heima.",
+        "Svo vildi til að hann var heima.",
+        "Ég tel víst að hann kemur.",
+        "Ég efast ekki um að hann kemur.",
+        "Ég vona það.",
+        # The conjunction 'heldur', parsed as a verb
+        "Það þýðir ekki að allt sé verra, heldur að við erum virkari.",
+    ):
+        check_sentence(api, s, [])
     # s = "Hún kemur ef það sé gott veður."
     # check_sentence(api, s, [(2, 7, "P_NT_TíðHáttur")])     # TODO villan finnst ekki, eftir að útfæra
     # s = "Hún segir að veðrið var gott í dag."

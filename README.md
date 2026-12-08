@@ -15,8 +15,8 @@
 GreynirCorrect relies on the [GreynirEngine](https://github.com/mideind/GreynirEngine)
 package (`reynir` on PyPI), by the same authors, to tokenize and parse text.
 Each version of GreynirCorrect works with one minor version of GreynirEngine,
-as its grammar checks depend on the shape of the parse trees: version 4.3
-requires GreynirEngine 4.2.
+as its grammar checks depend on the shape of the parse trees: version 4.4
+requires GreynirEngine 4.4.
 
 GreynirCorrect is documented in detail [here](https://yfirlestur.is/doc/).
 

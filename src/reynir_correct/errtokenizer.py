@@ -208,6 +208,11 @@ NEUTRAL_RITMYNDIR_CODES = frozenset(
 
 STOP_WORDS = frozenset(("in", "the", "for", "at"))
 
+# A word form in Ritmyndir that is also a correct form of another word is
+# taken to be a misspelling, where the parse does not decide, if the
+# correction is this many times more frequent in the language model
+RITMYNDIR_MISSPELLING_RATIO = 20
+
 RITREGLUR_URL = "https://ritreglur.arnastofnun.is/#"
 
 # Single word forms: 'nýbúinn' should be excluded, but other word forms of 'nýbúi' should not
@@ -516,6 +521,11 @@ class CorrectToken(Tok):
         else:
             assert isinstance(self.val, list)
             cast(List[BIN_Tuple], self.val).extend(m)
+
+    def keep_without_parse(self) -> bool:
+        """Return False if this token's error depends on context and
+        should not be reported when the sentence is not parsed"""
+        return getattr(self._err, "keep_if_undecided", None) is not False
 
     def suggestion_does_not_match(self, terminal: VariantHandler, token: BIN_Token) -> bool:
         """Return True if this token has an associated spelling
@@ -863,9 +873,65 @@ class SpellingError(Error):
         return self._txt
 
 
+def parse_matches(
+    terminal: VariantHandler, token: BIN_Token, suggest: str, suggestlist: Optional[List[str]]
+) -> Tuple[bool, bool]:
+    """Return whether the terminal that the parser chose for the token
+    matches the original word form, and whether it matches the
+    suggested correction(s)"""
+    matches_original = False
+    matches_suggestion = False
+    # Go through the meaning list, which includes BIN_Tuple tuples
+    # corresponding to both the original and the suggested word forms
+    token_ref = token.lower
+    has_hyphen = "-" in token_ref
+    suggestion_ref = suggest.lower()
+    for m in cast(Iterable[BIN_Tuple], token.t2):
+        if terminal.matches_token(token, m):
+            # This meaning matches the terminal
+            meaning_ref = m.ordmynd.lower()
+            if "-" in m.stofn and not has_hyphen:
+                # Understood as a compound word
+                meaning_ref = meaning_ref.replace("-", "")
+            if meaning_ref == token_ref:
+                # This is the original text
+                matches_original = True
+            elif meaning_ref == suggestion_ref:
+                # This is the suggestion
+                matches_suggestion = True
+            if not matches_suggestion and suggestlist:
+                # Have a list of suggestions, meanings for each
+                matches_suggestion = any(w.lower() == meaning_ref for w in suggestlist)
+    return matches_original, matches_suggestion
+
+
+def discard_by_parse(
+    terminal: VariantHandler,
+    token: BIN_Token,
+    suggest: str,
+    suggestlist: Optional[List[str]],
+    keep_if_undecided: Optional[bool],
+) -> bool:
+    """Return True if a token-level correction should be discarded,
+    given the terminal that the parser chose for the token"""
+    if not token.is_word:
+        # We only perform this check for word tokens
+        return False
+    matches_original, matches_suggestion = parse_matches(terminal, token, suggest, suggestlist)
+    if keep_if_undecided is None or matches_original != matches_suggestion:
+        # If the terminal matches the original word and not the
+        # suggested one, return True to discard the suggestion
+        return matches_original and not matches_suggestion
+    # The original is a valid word form and the correction depends on
+    # context, but the parse fits both (or neither) of them
+    return not keep_if_undecided
+
+
 @register_error_class
 class RitmyndirError(Error):
-    """A RitmyndirError is a context-independent error from Ritmyndir data"""
+    """A RitmyndirError is an error from Ritmyndir data. If the original
+    is itself a valid word form, the error depends on context and is
+    only kept if the parse supports it (see does_not_match())"""
 
     # Miscellaneous error codes, detailed here: https://bin.arnastofnun.is/gogn/storasnid/ritmyndir/
 
@@ -877,11 +943,15 @@ class RitmyndirError(Error):
         references: List[str],
         original: str,
         suggest: str,
+        keep_if_undecided: Optional[bool] = None,
     ) -> None:
         super().__init__(code, original=original, suggest=suggest)
         self._txt = txt
         self._detail = detail
         self._references = references
+        # None if the error does not depend on context, otherwise
+        # whether to report it if the parse does not decide
+        self._keep_if_undecided = keep_if_undecided
 
     @property
     def description(self) -> str:
@@ -901,6 +971,19 @@ class RitmyndirError(Error):
         d["references"] = self._references
         return d
 
+    @property
+    def keep_if_undecided(self) -> Optional[bool]:
+        return getattr(self, "_keep_if_undecided", None)
+
+    def does_not_match(self, terminal: VariantHandler, token: BIN_Token) -> bool:
+        """Return True if the parse shows that the original word form
+        was used correctly, so that this error should be discarded"""
+        if self.keep_if_undecided is None:
+            # The original is not a valid word form: the error stands
+            return False
+        assert self.suggest is not None
+        return discard_by_parse(terminal, token, self.suggest, None, self.keep_if_undecided)
+
 
 @register_error_class
 class SpellingSuggestion(Error):
@@ -918,6 +1001,7 @@ class SpellingSuggestion(Error):
         original: str,
         suggest: Optional[str],
         suggestlist: Optional[List[str]] = None,
+        keep_if_undecided: Optional[bool] = None,
     ) -> None:
         # Spelling suggestion codes start with "W"
         super().__init__(
@@ -928,6 +1012,9 @@ class SpellingSuggestion(Error):
         )
         self._suggestlist = suggestlist
         self._txt = txt
+        # None for an ordinary suggestion, otherwise whether to report
+        # the context-dependent suggestion if the parse does not decide
+        self._keep_if_undecided = keep_if_undecided
 
     @property
     def description(self) -> str:
@@ -953,42 +1040,16 @@ class SpellingSuggestion(Error):
         """Return a list of suggestions for correction, if available"""
         return self._suggestlist
 
+    @property
+    def keep_if_undecided(self) -> Optional[bool]:
+        return getattr(self, "_keep_if_undecided", None)
+
     def does_not_match(self, terminal: VariantHandler, token: BIN_Token) -> bool:
         """Return True if this suggestion would not work
         grammatically within the parsed sentence and should
         therefore be discarded"""
-        if not token.is_word:
-            # We only perform this check for word tokens
-            return False
-        matches_original = False
-        matches_suggestion = False
-        # Go through the meaning list, which includes BIN_Tuple tuples
-        # corresponding to both the original and the suggested word forms
-        token_ref = token.lower
-        has_hyphen = "-" in token_ref
         assert self.suggest is not None
-
-        suggestion_ref = self.suggest.lower()
-        for m in cast(Iterable[BIN_Tuple], token.t2):
-            if terminal.matches_token(token, m):
-                # This meaning matches the terminal
-                meaning_ref = m.ordmynd.lower()
-                if "-" in m.stofn and not has_hyphen:
-                    # Understood as a compound word
-                    meaning_ref = meaning_ref.replace("-", "")
-                if meaning_ref == token_ref:
-                    # This is the original text
-                    matches_original = True
-                elif meaning_ref == suggestion_ref:
-                    # This is the suggestion
-                    matches_suggestion = True
-                if not matches_suggestion and self.suggestlist:
-                    # Have a list of suggestions, meanings for each
-                    matches_suggestion = any(w.lower() == meaning_ref for w in self.suggestlist)
-
-        # If the terminal matches the original word and not the
-        # suggested one, return True to discard the suggestion
-        return matches_original and not matches_suggestion
+        return discard_by_parse(terminal, token, self.suggest, self.suggestlist, self.keep_if_undecided)
 
 
 @register_error_class
@@ -1829,10 +1890,32 @@ def lookup_unknown_words(
         """Mark the current token with an annotation but don't correct
         it, as we are not confident enough of the correction"""
         text = f"Orðið '{token.txt}' gæti átt að vera '{corrected}'"
-        token.set_error(SpellingSuggestion("{0:03}".format(code), text, token.txt, corrected))
+        keep: Optional[bool] = None
+        if {(mm.stofn, mm.ordfl) for mm in token.meanings} & {(mm.stofn, mm.ordfl) for mm in m}:
+            # The suggestion is another inflectional form of the same word
+            # ('sprytti' -> 'spretti'): which form is right is a question of
+            # grammar, not of spelling, so the suggestion is only reported
+            # if the parse supports it
+            keep = False
+        token.set_error(SpellingSuggestion("{0:03}".format(code), text, token.txt, corrected, keep_if_undecided=keep))
         # Add the meanings of the potential correction to the token
         token.add_corrected_meanings(m)
         return token
+
+    def standard_lemmas(txt: str) -> Set[Tuple[str, str]]:
+        """Return the (lemma, category) pairs of which txt is a word form
+        in BÍN proper (not only as a compound or a synthetic form), graded
+        as correct both as a word and as a word form"""
+        _, ks = db.lookup_ksnid(txt, at_sentence_start=at_sentence_start)
+        return {
+            (k.ord, k.ofl)
+            for k in ks
+            if k.bmynd.lower() == txt.lower()
+            and k.einkunn == 1
+            and k.beinkunn == 1
+            and k.birting in ("K", "V")
+            and "-" not in k.ord
+        }
 
     def add_ritmyndir_error(token: CorrectToken) -> CorrectToken:
         """Add an error with corresponding correct value and details given info in Ritmyndir"""
@@ -1869,10 +1952,31 @@ def lookup_unknown_words(
             # Code not found in collection
         except AssertionError:
             return token
-        token.set_error(RitmyndirError(code, text, details, refs, token.txt, corrected))
-        if corrected not in STOP_WORDS:
-            # Exclude most common foreign stop words
-            token.txt = emulate_case(corrected, template=token.txt)
+        row_lemma = (settings.ritmyndir.get_lemma(token.txt), settings.ritmyndir.get_cat(token.txt))
+        lemmas = standard_lemmas(token.txt)
+        if lemmas:
+            # The 'wrong' form is a correct BÍN form in its own right:
+            # 'hestana' is wrong only as a genitive, 'leyft' only as a form
+            # of 'leifa'. Keep the original text and add the meanings of
+            # the correction, and let the parse decide whether the error
+            # is reported (see RitmyndirError.does_not_match()). Only the
+            # meanings of the lemma in Ritmyndir count: 'fáni' as a form
+            # of the verb 'fána' says nothing about 'fái' -> 'fáni'.
+            m = [mm for mm in m if (mm.stofn, mm.ordfl) == row_lemma] or m
+            # If the parse does not decide, a form of the lemma in Ritmyndir
+            # stands ('hestana'), and so does a form of another word, unless
+            # that form is rare compared to the correction and therefore
+            # most likely a misspelling of it ('kleyft' -> 'kleift', but not
+            # 'leyft' -> 'leift')
+            keep = row_lemma not in lemmas and (
+                corrector.freq(token.txt.lower()) * RITMYNDIR_MISSPELLING_RATIO < corrector.freq(corrected.lower())
+            )
+            token.set_error(RitmyndirError(code, text, details, refs, token.txt, corrected, keep))
+        else:
+            token.set_error(RitmyndirError(code, text, details, refs, token.txt, corrected))
+            if corrected not in STOP_WORDS:
+                # Exclude most common foreign stop words
+                token.txt = emulate_case(corrected, template=token.txt)
         token.add_corrected_meanings(m)
         return token
 

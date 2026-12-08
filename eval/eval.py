@@ -407,6 +407,7 @@ GCtoIEC = {
     "P_MOOD_TEMP/w": ["sub4ind-conj"],
     "P_MOOD_COND": ["sub4ind-conj"],
     "P_MOOD_PURP": ["sub4ind-conj"],
+    "P_MOOD_THT": ["ind4sub"],
     "P_Né": ["extra-conjunction"],
     "P_DOUBLE_DEFINITE": ["extra-dem-pro"],
     "X_number4word": ["number4word"],

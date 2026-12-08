@@ -227,6 +227,17 @@ def test_error_forms(verbose=False):
     assert "bróðurs" not in s
     assert "bróður" in s
 
+    # Forms that Ritmyndir marks as errors, but are correct BÍN forms
+    # in their own right, are not flagged or changed without a parse
+    # unless they are much rarer than the correction ('kleyft')
+    s, g = check("Ég sá hestana í gær og hann vill fara heim.")
+    assert s == "Ég sá hestana í gær og hann vill fara heim."
+    assert not any(t.error_code for t in g)
+    s, g = check("Þetta gerði honum kleyft að fara.")
+    assert "kleyft" in s
+    assert g[4].error_code == "EY4EI"
+    assert g[4].error_suggest == "kleift"
+
 
 def test_capitalization_errors(verbose=False):
     """Check capitalization_errors"""

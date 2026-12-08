@@ -1397,13 +1397,285 @@ class PatternMatcher:
             )
         )
 
+    # Verbs that take 'út', 'inn', 'upp' or 'niður' as their own directional
+    # adverb or particle: verbs of motion ('fara út', 'koma inn'), of caused
+    # motion ('senda út', 'bera inn') and particle verbs ('gefa út', 'segja
+    # upp', 'leggja niður'). With these the short form of the adverb is right,
+    # and a dative phrase after it is not where the adverb points but when,
+    # how or where the event takes place ('fóru út í frímínútum', 'braust út
+    # í borginni', 'var gefin út á Norður-Írlandi', 'fór niður í teignum').
+    # The rule is for verbs of state and activity, where the place takes the
+    # long form ('voru úti í frímínútum', 'léku sér úti á túni').
+    _MOTION_VERBS = frozenset(
+        (
+            "aka", "bera", "beina", "detta", "draga", "dæla", "falla", "fara",
+            "ferðast", "fleygja", "fljúga", "flykkjast", "flytja", "flýja",
+            "fylgja", "færa", "ganga", "hella", "henda", "hjóla", "hlaupa",
+            "hleypa", "hníga", "hoppa", "hrapa", "hrinda", "hrynja", "hörfa",
+            "kasta", "keyra", "kíkja", "klifra", "koma", "labba", "lauma",
+            "leiða", "líta", "reka", "renna", "ríða", "rjúka", "róa", "rúlla",
+            "rölta", "senda", "sigla", "skjóta", "skreppa", "skríða", "skunda",
+            "sleppa", "smeygja", "smygla", "sparka", "stíga", "streyma",
+            "strunsa", "stökkva", "sturta", "synda", "troða", "velta", "víkja",
+            "vísa", "ýta", "þjóta", "æða",
+        )
+    )
+    DIR_VERBS: Mapping[str, FrozenSet[str]] = {
+        "út": _MOTION_VERBS
+        | frozenset(
+            (
+                "bjóða", "blæða", "breiða", "brjóta", "deyja", "dreifa", "gefa",
+                "kalla", "leigja", "lofta", "slá", "snúa",
+            )
+        ),
+        "inn": _MOTION_VERBS | frozenset(("bjóða", "brjóta", "gefa", "hringja", "skrá", "slá", "stíla")),
+        "upp": _MOTION_VERBS
+        | frozenset(
+            (
+                "ala", "bjóða", "byggja", "dúkka", "gefa", "kveða", "rifja", "segja",
+                "setja", "slá", "spretta", "taka",
+            )
+        ),
+        "niður": _MOTION_VERBS
+        | frozenset(
+            (
+                "brjóta", "brotna", "bæla", "fella", "grafa", "hlaða", "höggva",
+                "kveða", "leggja", "lækka", "raða", "setja", "sjóða", "skera",
+                "skipta", "taka", "þagga",
+            )
+        ),
+    }
+
+    @staticmethod
+    def _participle_lemmas(leaf: SimpleTree) -> Set[str]:
+        """Return the lemmas of the verbs that the terminal is a past
+        participle of, also where the parser has taken it for an adjective
+        ('Þyrlan var kölluð út', 'Bækurnar voru dreifðar'); an empty set
+        if it is not a past participle"""
+        if leaf.tcat == "so":
+            return {leaf.lemma} if "lhþt" in leaf.all_variants else set()
+        if leaf.tcat != "lo":
+            return set()
+        _, meanings = BIN.lookup(leaf.text.lower())
+        lemmas = {m.ord for m in meanings if m.ofl == "so" and m.mark.startswith("LHÞT")}
+        if leaf.lemma.endswith("aður"):
+            # BÍN lists some participles of weak verbs only as
+            # adjectives ('lækkaður' but not 'lækka' LHÞT)
+            lemmas.add(leaf.lemma[:-4] + "a")
+        return lemmas
+
+    def adverb_of_verb(self, adv: SimpleTree) -> bool:
+        """Return True if the adverb 'út', 'inn', 'upp' or 'niður' is the
+        directional adverb or particle of a verb in DIR_VERBS. That is the
+        verb before it in the same phrase, with nothing but objects,
+        predicates and other adverbs in between: 'Hún fór síðan út',
+        'Hann gaf bókina út', 'Þyrlan var kölluð út'. A prepositional
+        phrase in between means that the adverb is not the verb's own:
+        'Hann hafi komist í snertingu við efni inn á heimilinu'."""
+        verbs = self.DIR_VERBS.get(adv.tidy_text.lower())
+        if verbs is None:
+            return False
+        advp = adv.parent if adv.is_terminal else adv
+        parent = advp.parent if advp is not None else None
+        if advp is None or parent is None:
+            return False
+        if (parent.tag or "").startswith("PP") and parent.span[0] == advp.span[0]:
+            # The adverb heads a prepositional phrase ('komin niður í bæ'):
+            # look for the verb before the phrase
+            advp, parent = parent, parent.parent
+            if parent is None:
+                return False
+        before: List[SimpleTree] = []
+        for child in parent.children:
+            if child.span == advp.span:
+                break
+            before.append(child)
+        for child in reversed(before):
+            tag = child.tag or ""
+            if tag.startswith("PP"):
+                return False
+            if tag == "VP":
+                so = list(child.all_matches("so"))
+                return bool(so) and so[-1].lemma in verbs
+            if tag.startswith("NP"):
+                # A past participle at the end of a noun phrase, which the
+                # parser can take for an adjective ('Þyrlan var kölluð út',
+                # 'Tollurinn var lækkaður niður í tíu prósent') or attach to
+                # the phrase ('er fylgið komið niður í 4,5%')
+                if self._participle_lemmas(list(child.leaves)[-1]) & verbs:
+                    return True
+        return False
+
+    def everywhere(self, um: SimpleTree) -> bool:
+        """Return True if the preposition 'um' after 'út' starts one of the
+        phrases for 'everywhere': 'út um allt', 'út um allan bæ', 'út um allar
+        trissur', 'út um víðan völl'. These are checked by dir_loc_everywhere()
+        and not by the other handlers, since they are right with any verb
+        that is not a verb of state."""
+        ix = um.span[1] + 1
+        after = [t for t in self._terminal_nodes if t.span[0] >= ix][:2]
+        lemmas = [t.lemma for t in after]
+        if lemmas == ["víður", "völlur"]:
+            return True
+        # 'allt' on its own can be parsed as an adverb
+        return bool(after) and (lemmas[0] == "allur" or after[0].text.lower() == "allt")
+
+    # Verbs of state, which say where something is and not where it goes.
+    # The list is short on purpose: 'liggja', 'standa' and 'hanga' are left
+    # out, as they also take 'út' for a direction ('Vegir liggja út um allt',
+    # 'Hárið stóð út um allt').
+    STATE_VERBS = frozenset(("vera", "búa", "dvelja", "sitja", "starfa", "eiga"))
+    # Nouns that make a verb of state say that something moves:
+    # 'Hann var á ferðinni út um allt land'
+    _MOTION_NOUNS = frozenset(
+        ("ferð", "ferðalag", "flakk", "flótti", "flug", "hlaup", "leið", "reik", "rölt", "sveim", "þeytingur")
+    )
+
+    @classmethod
+    def _is_participle(cls, leaf: SimpleTree) -> bool:
+        """Return True if the terminal is a past participle, also where the
+        parser has taken it for an adjective ('Bækurnar voru dreifðar')"""
+        return bool(cls._participle_lemmas(leaf))
+
+    def _verb_lemma(self, node: SimpleTree) -> Optional[str]:
+        """Return the lemma of the verb that the node holds, if it is a verb
+        or a verb phrase; an empty string if it ends in a past participle
+        that the parser has read as an adjective; and None if there is no
+        verb in it to go by."""
+        tag = node.tag or ""
+        if node.is_terminal:
+            if node.tcat == "so":
+                return node.lemma
+            return "" if self._is_participle(node) else None
+        if tag.startswith(("VP", "IP-INF")):
+            so = list(node.all_matches("so"))
+            return so[-1].lemma if so else None
+        if tag.startswith("NP"):
+            leaves = list(node.leaves)
+            if leaves and self._is_participle(leaves[-1]):
+                return leaves[-1].lemma if leaves[-1].tcat == "so" else ""
+            return None
+        if tag.startswith(("CP", "S", "IP")):
+            # A clause in between: do not guess
+            return ""
+        if tag.startswith("PP"):
+            leaves = list(node.leaves)
+            if any(leaf.lemma in self._MOTION_NOUNS for leaf in leaves):
+                return ""
+            if len(leaves) > 1 and leaves[0].text.lower() == "að":
+                # 'eru að slátra út um allt', where the parser has taken the
+                # infinitive for a noun after the preposition 'að'
+                _, meanings = BIN.lookup(leaves[1].text.lower())
+                if any(m.ofl == "so" and m.mark.endswith("NH") for m in meanings):
+                    return ""
+        # Adverbs and other prepositional phrases
+        return None
+
+    def state_verb(self, adv: SimpleTree) -> bool:
+        """Return True if the adverb goes with a verb of state, so that it
+        says where something is: 'Bækurnar voru út um allt', 'Í íbúðinni var
+        drasl út um allt', 'Út um allt var drasl'. The verb is the one
+        closest in front of the adverb within its clause, or the verb of the
+        clause if the adverb is in front of it. A past participle on the way
+        ('voru komnar út um allt', 'var dreift út um allt') is that verb, and
+        with it the adverb says where something went."""
+        node = adv
+        in_noun_phrase = False
+        while True:
+            parent = node.parent
+            if parent is None:
+                return False
+            before: List[SimpleTree] = []
+            after: List[SimpleTree] = []
+            for child in parent.children:
+                if child.span[1] < node.span[0]:
+                    before.append(child)
+                elif child.span[0] > node.span[1]:
+                    after.append(child)
+            for child in reversed(before):
+                lemma = self._verb_lemma(child)
+                if lemma is not None:
+                    return lemma in self.STATE_VERBS
+            tag = parent.tag or ""
+            if tag.startswith("IP"):
+                if before or in_noun_phrase:
+                    return False
+                # The adverb is in front of the verb: 'Út um allt var drasl'
+                vp = next((child for child in after if (child.tag or "").startswith("VP")), None)
+                if vp is None:
+                    return False
+                verbs = [self._verb_lemma(child) for child in vp.children if (child.tag or "").startswith("VP")]
+                return bool(verbs) and verbs[-1] in self.STATE_VERBS
+            if tag.startswith(("CP", "S")):
+                return False
+            if tag.startswith("NP"):
+                in_noun_phrase = True
+            node = parent
+
+    def dir_loc_everywhere(self, match: SimpleTree) -> None:
+        """'út um allt' and the like ('út um allan bæ', 'út um allt land')
+        say where something goes; where something is, the phrase is 'úti um
+        allt'. 'Innihaldið fór út um allt' is right and so is 'Í íbúðinni
+        var drasl úti um allt', but 'Í íbúðinni var drasl út um allt' is
+        annotated. Only a verb of state gets the annotation; with any other
+        verb the phrase is left alone."""
+        if not match.is_terminal or match.text.lower() != "út":
+            return
+        after = [t for t in self._terminal_nodes if t.span[0] > match.span[1]][:4]
+        if len(after) < 2 or after[0].text.lower() != "um" or not self.everywhere(after[0]):
+            return
+        if after[1].lemma == "víður" or (len(after) > 2 and after[2].lemma in ("trissa", "trissur", "tranti")):
+            # The idioms 'út um víðan völl' and 'út um allar trissur' keep
+            # 'út' in both senses; 'úti um allar trissur' is probably
+            # hypercorrection (Jón G. Friðjónsson, Málfarsbankinn, 58. pistill)
+            return
+        before = [t for t in self._terminal_nodes if t.span[1] < match.span[0]]
+        if before and (before[-1].tcat == "st" or before[-1].text.lower() in ("og", "eða", "en", "heldur")):
+            # One of two or more phrases: 'skilar sér á vinnustaði og út um allt'
+            return
+        if not self.state_verb(match):
+            return
+        # The phrase ends at 'allt', at the noun that stands with it
+        # ('allan bæ') or at 'völl'
+        last = after[1]
+        if len(after) > 2 and after[2].tcat == "no" and "þf" in after[2].all_variants:
+            last = after[2]
+        start, end = match.span[0], last.span[1]
+        correction = match.text + "i"
+        original = self.span_text(start, end)
+        suggest = self.span_text(start, end, (match.span[0], match.span[1], correction))
+        self._ann.append(
+            Annotation(
+                start=start,
+                end=end,
+                code="P_DIR_LOC",
+                text=f"Hér á líklega að vera '{correction}' í stað '{match.text}'",
+                detail=(
+                    "Í samhenginu '{0}' er rétt að nota atviksorðið '{1}' í stað '{2}', "
+                    "því að hér er átt við dvöl en ekki hreyfingu "
+                    "('draslið var úti um allt' en 'draslið fór út um allt').".format(original, correction, match.text)
+                ),
+                original=original,
+                suggest=suggest,
+            )
+        )
+
     def dir_loc(self, match: SimpleTree) -> None:
         adv = match.first_match("( 'inn'|'út'|'upp' )")
         if adv is None:
             return
-        pp = match.first_match("PP > { P > { ( 'í'|'á'|'um' ) } NP > { ( no_þgf|no_þf|pfn_þgf|pfn_þf ) } }")
-        if pp is None:
+        if self.adverb_of_verb(adv):
             return
+        after = [t for t in self._terminal_nodes if t.span[0] > adv.span[1]][:1]
+        if after and after[0].text.lower() == "um" and self.everywhere(after[0]):
+            # 'að leka út um allt í kæli': see dir_loc_everywhere()
+            return
+        pps = list(match.all_matches("PP > { P > { ( 'í'|'á'|'um' ) } NP > { ( no_þgf|no_þf|pfn_þgf|pfn_þf ) } }"))
+        if not pps:
+            return
+        # Prefer the phrase that starts with the adverb or right after it to
+        # one earlier in the clause ('komist í snertingu við efni inn á heimilinu')
+        pp = next((p for p in pps if p.span[0] in (adv.span[0], adv.span[1] + 1)), pps[0])
         start, end = min(adv.span[0], pp.span[0]), max(adv.span[1], pp.span[1])
         if adv.span < pp.span:
             if pp.tidy_text.startswith(adv.tidy_text):
@@ -1474,6 +1746,12 @@ class PatternMatcher:
             return
         if pp is None:
             return
+        um = pp.first_match("'um'")
+        if um is not None and self.everywhere(um):
+            return
+        if self.adverb_of_verb(advp):
+            # 'Þyrlan var kölluð út um leið'
+            return
         start, end = min(advp.span[0], pp.span[0]), max(advp.span[1], pp.span[1])
         if advp.tidy_text == "útum":
             correction = "úti um"
@@ -1510,6 +1788,11 @@ class PatternMatcher:
         advp = match.first_match("ADVP > { ('inn'|'út'|'niður'|'upp') }")
         if advp is None:
             return
+        if self.adverb_of_verb(advp):
+            return
+        um = match.first_match("'um'")
+        if um is not None and um.span[0] == advp.span[1] + 1 and self.everywhere(um):
+            return
         start, end = match.span
         if "niður" in match.tidy_text.lower():
             correction = "Niðri" if advp.tidy_text[:1].isupper() else "niðri"
@@ -1532,6 +1815,108 @@ class PatternMatcher:
                 detail=detail,
                 original=self.span_text(start, end),
                 suggest=self.span_text(start, end, (advp.span[0], advp.span[1], correction)),
+            )
+        )
+
+    def vegna_case(self, match: SimpleTree) -> None:
+        """'vegna' with a noun phrase that is not in the genitive, where the
+        parser has found a way around the error. The grammar rule for a
+        preposition with a wrong case is a last resort and loses to any
+        reading without an error, so that these went unnoticed. There are
+        two such readings. In the first, 'vegna' is a form of the adjective
+        'veginn', which agrees with many nouns in other cases ('Ég kom of
+        seint vegna umferðina' as 'the weighed traffic', object of the
+        verb). As an adjective, 'vegna' is next to unknown outside weighted
+        averages ('miðað við vegna meðalvexti'). The second is described
+        below."""
+        if not match.is_terminal or match.text.lower() != "vegna":
+            return
+        parent = match.parent
+        if parent is None:
+            return
+        before = [t for t in self._terminal_nodes if t.span[1] < match.span[0]]
+        # The last token that the noun phrase after 'vegna' can reach
+        limit = self._terminal_nodes[-1].span[1]
+        if match.tcat == "lo":
+            if before and "ef" in before[-1].all_variants:
+                # 'vegna' may stand after its phrase: 'hvers vegna', 'þess vegna'
+                return
+            limit = parent.span[1]
+        elif match.tcat == "fs":
+            # The other way around the error: 'vegna' after its phrase
+            # ('sýningarinnar vegna'), where the phrase is a word in front
+            # that does not show its case, and the noun after 'vegna' is an
+            # argument of the verb. 'Hún var heima vegna veikindum' is read
+            # as 'heima vegna' (of the noun 'heima', as in 'eiga heima') +
+            # a dative with 'vera' (the frame of 'Hann var öllum til ama');
+            # 'Hann var fjarverandi vegna veikindum' in the same way.
+            pp = parent.parent
+            if pp is None or not (pp.tag or "").startswith("PP"):
+                return
+            phrase = [leaf for leaf in pp.leaves if leaf.span[1] < match.span[0]]
+            if len(phrase) != 1 or pp.span[1] != match.span[1]:
+                return
+            word = phrase[0]
+            if word.tcat not in ("no", "lo") or (word.nominative or "").lower() != word.text.lower():
+                # A word that shows the genitive: 'barnanna vegna', 'þess vegna'
+                return
+        else:
+            return
+        # The words that stand with 'vegna', up to and including the noun
+        words: List[SimpleTree] = []
+        last = match.span[1]
+        for t in self._terminal_nodes:
+            if t.span[0] <= match.span[1]:
+                continue
+            if t.span[0] != last + 1 or t.span[1] > limit:
+                # Not the next token: punctuation in between ('vegna „uppreist æru“-málsins')
+                return
+            if t.tcat not in ("lo", "fn", "to", "töl", "eo", "no"):
+                return
+            words.append(t)
+            last = t.span[1]
+            if t.tcat == "no":
+                break
+        if not words or words[-1].tcat != "no":
+            return
+        noun = words[-1]
+        if "ef" in noun.all_variants or noun.lemma.replace("-", "").startswith("meðal"):
+            return
+        if " " in noun.text or noun.text.startswith("-") or noun.text.endswith("-"):
+            # 'vegna rifbeins- og upphandleggsbrots'
+            return
+        _, meanings = BIN.lookup(noun.text.lower())
+        if any("EF" in m.mark or m.ofl in ("ao", "fs") for m in meanings):
+            # The word can be a genitive, of another noun than the parser
+            # chose ('vegna ótta'), or an adverb ('vegna sunnan hvassviðris')
+            return
+        start, end = words[0].span[0], noun.span[1]
+        original = self.span_text(start, end)
+        # An adjective is weak with a definite noun or after a demonstrative pronoun
+        weak = "gr" in noun.all_variants or any(t.tcat == "fn" and t.lemma in ("sá", "þessi", "hinn") for t in words)
+        agreement = tuple(v for v in noun.all_variants if v in ("et", "ft", "kk", "kvk", "hk"))
+        forms: List[str] = []
+        for t in words:
+            form = ""
+            if t.tcat == "eo":
+                form = t.text
+            elif t.tcat == "lo" and not {"mst", "est", "esb", "evb"} & set(t.all_variants):
+                form = self.get_wordform(t.text.lower(), t.lemma, "lo", ("ef", "fvb" if weak else "fsb") + agreement)
+            forms.append(form or t.genitive or t.text)
+        suggest = correct_spaces(" ".join(forms))
+        if suggest == original:
+            return
+        self._ann.append(
+            Annotation(
+                start=start,
+                end=end,
+                # The same code as for the grammar rule VillaFsMeðFallstjórn,
+                # which annotates this error where the parser has no way around it
+                code="P_NT_FsMeðFallstjórn",
+                text=f"Á sennilega að vera '{suggest}'",
+                detail="Forsetningin 'vegna' stýrir eignarfalli.",
+                original=original,
+                suggest=suggest,
             )
         )
 
@@ -1625,6 +2010,193 @@ class PatternMatcher:
                 suggest=emulate_case(suggest, template=so.text),
             )
         )
+
+    # Verbs of belief, hope, wish and doubt whose 'að' clause object takes
+    # the subjunctive: 'Ég held að hann sé heima', not 'er'. Verbs of
+    # knowledge and perception (vita, sjá, heyra, muna) take the indicative,
+    # and verbs of saying (segja) and of fear or suspicion (óttast, gruna)
+    # take either, so they are not listed.
+    MOOD_THT_VERBS = frozenset(("halda", "vona", "telja", "álíta", "vilja"))
+    # Middle voice verbs whose 'að' clause is the object of a preposition:
+    # 'vonast til að', 'efast um að', 'búast við að'
+    MOOD_THT_MM_VERBS = {"vona": "til", "efa": "um", "búa": "við"}
+
+    def mood_tht(self, match: SimpleTree) -> None:
+        """Indicative mood is used instead of subjunctive in an 'að' clause
+        that is the complement of a verb such as 'halda' or 'vona'"""
+
+        def finite_verb(vp: SimpleTree) -> Optional[SimpleTree]:
+            """Return the first verb of a verb phrase, looking into
+            auxiliary and nested verb phrases but not into clauses"""
+            for c in vp.children:
+                if c.is_terminal:
+                    if c.tcat == "so":
+                        return c
+                elif c.tag in ("VP", "VP-AUX"):
+                    v = finite_verb(c)
+                    if v is not None:
+                        return v
+            return None
+
+        def subj_words(node: SimpleTree) -> Iterable[SimpleTree]:
+            """Yield the words of a phrase, except those in nested clauses"""
+            for c in node.children:
+                if c.is_terminal:
+                    yield c
+                elif not (c.tag or "").startswith(("CP", "IP")):
+                    yield from subj_words(c)
+
+        children = list(match.children)
+        for i, node in enumerate(children):
+            # Find the 'að' clause and the verb that governs it
+            cp: Optional[SimpleTree] = None
+            if node.tag == "CP-THT-OBJ":
+                # 'Ég held að ...'
+                cp = node
+                prep = ""
+            elif node.tag == "PP":
+                # 'Ég vonast til að ...'
+                pc = list(node.children)
+                if len(pc) != 2 or pc[0].tag != "P" or pc[1].tag != "CP-THT":
+                    continue
+                cp = pc[1]
+                prep = pc[0].text.lower()
+            else:
+                continue
+            # The governing verb is in the nearest verb phrase before the clause;
+            # only adverbs, a subject ('Heldur þú að ...') and, for the
+            # prepositional form, an auxiliary ('Búist er við að ...') may intervene
+            matrix: Optional[SimpleTree] = None
+            has_subject = False
+            for prev in reversed(children[:i]):
+                if prev.tag == "VP":
+                    matrix = finite_verb(prev)
+                    break
+                if prev.tag == "NP-SUBJ":
+                    has_subject = True
+                if prev.tag in ("ADVP", "NP-SUBJ") or (prep and prev.tag == "VP-AUX"):
+                    continue
+                break
+            if matrix is None:
+                continue
+            if prep:
+                if "mm" not in matrix.all_variants or self.MOOD_THT_MM_VERBS.get(matrix.lemma) != prep:
+                    continue
+            elif "mm" in matrix.all_variants or matrix.lemma not in self.MOOD_THT_VERBS:
+                continue
+            # The governing verb must have a subject, before it or after it
+            # ('Heldur þú að ...'), or be a passive ('Búist er við að ...').
+            # This excludes misparses such as the conjunction 'heldur' as a
+            # verb in 'Það þýðir ekki X, heldur að við erum virkari'.
+            if not has_subject and "sagnb" not in matrix.all_variants:
+                prev_node: Optional[SimpleTree] = None
+                if match.parent is not None:
+                    for c in match.parent.children:
+                        if c.span == match.span:
+                            break
+                        if c.tag != "ADVP":
+                            prev_node = c
+                if prev_node is None or prev_node.tag != "NP-SUBJ":
+                    continue
+            if prep == "um" and any(
+                t.txt.lower() in ("ekki", "ekkert", "aldrei", "enginn", "engin", "engan", "engum", "engir")
+                for t in self._tokens[: cp.span[0]]
+            ):
+                # 'Ég efast ekki um að hann kemur' states a certainty
+                continue
+            # The clause must be 'að' followed by a full clause; adverbs before
+            # 'að' belong to the governing verb ('Ég held ekki að ...')
+            cpc = list(cp.children)
+            ix = next((j for j, c in enumerate(cpc) if c.tag == "C"), -1)
+            if ix < 0 or cpc[ix].text.lower() != "að" or ix + 1 >= len(cpc) or cpc[ix + 1].tag != "IP":
+                continue
+            if any(c.tag != "ADVP" or "víst" in c.text.lower().split() for c in cpc[:ix]):
+                # 'Ég tel víst að ...' states a certainty rather than a belief
+                continue
+            # The clause must begin with its subject and then its verb phrase
+            # ('að hann er heima'). Only the finite verb of the clause itself is
+            # checked: not one in a clause nested within it ('Ég held að maðurinn
+            # sem kom sé veikur'), and only the first of coordinated verbs.
+            ipc = [c for c in cpc[ix + 1].children if c.tag != "ADVP"]
+            if len(ipc) < 2 or ipc[0].tag != "NP-SUBJ" or ipc[1].tag != "VP":
+                continue
+            # A subject that contains a subjunctive verb, or a word outside a
+            # clause nested in it that can be a subjunctive verb in the third
+            # person, is usually a misparse that has swallowed the verb of the
+            # clause ('að það væri lágmarkskrafa að ...' with 'væri' as a noun,
+            # 'að það sé ljóst ... að fólki getur orðið á' with 'það sé ljóst'
+            # as a conditional clause). Second person plural forms are common
+            # nouns ('veðrið').
+            if any(t.is_terminal and t.tcat == "so" and "vh" in t.all_variants for t in ipc[0].descendants):
+                continue
+            if any(
+                m.ofl == "so" and {"VH", "3P"} <= set(m.mark.split("-"))
+                for t in subj_words(ipc[0])
+                for m in BIN.lookup(t.text.lower())[1]
+            ):
+                continue
+            so = finite_verb(ipc[1])
+            if so is None or "fh" not in so.all_variants:
+                continue
+            so_text = so.text.lower()
+            # The parser picks one terminal for a word form that is both
+            # indicative and subjunctive ('við komum', 'hann talaði'):
+            # such forms are correct and must not be flagged
+            meanings = [m for m in BIN.lookup(so_text)[1] if m.ofl == "so"]
+            if not meanings or any("VH" in m.mark.split("-") for m in meanings):
+                continue
+            # An indicative form of more than one verb ('hefur': 'hafa' or
+            # 'hefja') is still wrong, but the parser's choice of verb may be,
+            # so it gets no suggestion
+            one_verb = len({m.ord for m in meanings if "FH" in m.mark.split("-")}) == 1
+            # Sequence of tenses: after a governing verb in the past tense,
+            # the past subjunctive ('Ég hélt að hann væri heima')
+            fin: Optional[SimpleTree] = matrix
+            if not ({"fh", "vh"} & set(matrix.all_variants)):
+                # Non-finite governing verb: the tense is that of the auxiliary
+                # ('Ég hafði haldið að ...')
+                fin = None
+                for prev in children[:i]:
+                    if prev.tag == "VP-AUX":
+                        fin = finite_verb(prev)
+            matrix_past = fin is not None and {"fh", "þt"} <= set(fin.all_variants)
+            variants = set(so.all_variants) - {"fh"}
+            variants.add("vh")
+            suggest: Optional[str] = None
+            if matrix_past:
+                variants -= {"nt"}
+                variants.add("þt")
+            text = f"Hér er réttara að nota viðtengingarhátt í stað '{so.text}'."
+            if one_verb and "þt" in variants and not matrix_past:
+                # 'Ég held að hann var heima' -> 'hafi verið': two words, and the
+                # verb's own adverbs may have to move, so give no suggestion
+                hafa = PatternMatcher.get_wordform("hafa", "hafa", "so", (variants - {"þt", "mm"}) | {"nt", "gm"})
+                voice = "mm" if "mm" in variants else "gm"
+                supine = PatternMatcher.get_wordform(so_text, so.lemma, "so", {"sagnb", voice})
+                if hafa and supine:
+                    text = f"Hér er réttara að nota viðtengingarhátt, t.d. '{hafa} {supine}' í stað '{so.text}'."
+            elif one_verb:
+                suggest = PatternMatcher.get_wordform(so_text, so.lemma, so.cat, variants)
+                if not suggest or suggest == so_text:
+                    continue
+                text = f"Hér er réttara að nota viðtengingarhátt sagnarinnar '{so.lemma}', þ.e. '{suggest}'."
+            detail = (
+                "Í skýringarsetningum á borð við 'Z' í dæminu 'X heldur að Z', "
+                "með sögnum sem tákna skoðun, von, ósk eða efa, á sögnin að vera "
+                "í viðtengingarhætti fremur en framsöguhætti."
+            )
+            start, end = so.span
+            self._ann.append(
+                Annotation(
+                    start=start,
+                    end=end,
+                    code="P_MOOD_THT",
+                    text=text,
+                    detail=detail,
+                    original=so.text,
+                    suggest=emulate_case(suggest, template=so.text) if suggest else None,
+                )
+            )
 
     def doubledefinite(self, match: SimpleTree) -> None:
         """A definite noun appears with a definite pronoun,
@@ -2625,6 +3197,26 @@ class PatternMatcher:
                 None,
             )
         )
+        # 'Að' clause as the object of a verb of belief, hope or wish -
+        # skýringarsetning: 'Ég held að hann sé heima'
+        self.add_pattern(
+            (
+                self.MOOD_THT_VERBS,  # Trigger lemmas for this pattern
+                "VP > { VP CP-THT-OBJ }",
+                self.mood_tht,
+                None,
+            )
+        )
+        # ...and as the object of a preposition after a middle voice verb:
+        # 'Ég vonast til að hann komi', 'Búist er við að hann komi'
+        self.add_pattern(
+            (
+                frozenset(("vonast", "efast", "búast")),  # Trigger lemmas for this pattern
+                "(VP | IP) > { PP > { P CP-THT } }",
+                self.mood_tht,
+                None,
+            )
+        )
         # Article errors; demonstrative pronouns and nouns with an article
         self.add_pattern(
             (
@@ -2921,6 +3513,35 @@ class PatternMatcher:
                 "niður",  # Trigger lemma for this pattern
                 "VP > [ VP > { 'vera' } .* PP > { ADVP > { 'niður' } P > { 'í' } NP } ]",
                 lambda match: self.dir_loc_simple(match),
+                None,
+            )
+        )
+        # 'vegna' + a wrong case, read as the adjective 'veginn'
+        self.add_pattern(
+            (
+                "veginn",  # Trigger lemma for this pattern
+                "'veginn'",
+                lambda match: self.vegna_case(match),
+                None,
+            )
+        )
+        # ...or as a preposition that stands after its phrase
+        self.add_pattern(
+            (
+                "vegna",  # Trigger lemma for this pattern
+                "'vegna'",
+                lambda match: self.vegna_case(match),
+                None,
+            )
+        )
+        # 'út um allt' with a verb of state: 'Bækurnar voru út um allt'.
+        # The handler looks at each 'út' in the sentence, however the phrase
+        # after it has been parsed
+        self.add_pattern(
+            (
+                "út",  # Trigger lemma for this pattern
+                "'út'",
+                lambda match: self.dir_loc_everywhere(match),
                 None,
             )
         )

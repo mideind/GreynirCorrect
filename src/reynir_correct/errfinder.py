@@ -44,9 +44,10 @@ from typing_extensions import Protocol, TypedDict
 import re
 
 from reynir import TOK, Sentence, Tok, correct_spaces
+from reynir.bindb import GreynirBin
 from reynir.binparser import BIN_Terminal, BIN_Token
 from reynir.fastparser import Node, ParseForestNavigator
-from reynir.settings import VerbSubjects
+from reynir.settings import Prepositions, VerbSubjects
 from reynir.simpletree import SimpleTree
 from reynir.verbframe import VerbErrors, VerbFrame
 
@@ -83,6 +84,15 @@ class CastFunction(Protocol):
 
 # Case name prefixes
 CASE_NAMES = {"nf": "nefni", "þf": "þol", "þgf": "þágu", "ef": "eignar"}
+
+# The marks of the cases in the inflection strings of BÍN
+BIN_CASE_MARKS = {"nf": "NF", "þf": "ÞF", "þgf": "ÞGF", "ef": "EF"}
+# ...and the case that each mark stands for
+CASE_OF_BIN_MARK = {mark: case for case, mark in BIN_CASE_MARKS.items()}
+
+# The categories of place names in BÍN: place names, street names, farm
+# names, villages, countries and foreign place names
+PLACE_NAME_FL = frozenset(("örn", "göt", "bær", "þor", "lönd", "erl"))
 
 # Adjective inflection variants other than case, kept unchanged when
 # suggesting a corrected case form. Note that strong/weak declension
@@ -746,6 +756,23 @@ class ErrorFinder(ParseForestNavigator):
             suggest=suggest,
         )
 
+    @staticmethod
+    def _is_place_name_in_case(token: Tok, case: str) -> bool:
+        """Return True if the token is a person name of one word, and that
+        word is also a form of a place name in the given case. The tokenizer
+        makes a person name token of a word that is a first name in BÍN,
+        and its other readings are then out of the parser's sight: 'Lundi'
+        is a first name in the nominative, but in 'Hún býr í Lundi' it is
+        the dative of the place name 'Lundur', and not an error."""
+        if token.kind != TOK.PERSON or " " in token.txt:
+            return False
+        mark = BIN_CASE_MARKS.get(case)
+        if mark is None:
+            return False
+        _, meanings = GreynirBin.get_db().lookup_g(token.txt)
+        # Note: an entry can be in more than one category ('bær,erl')
+        return any(mark in m.beyging and not PLACE_NAME_FL.isdisjoint(m.fl.split(",")) for m in meanings)
+
     def VillaFsMeðFallstjórn(self, txt: str, variants: str, node: Node) -> Optional[AnnotationDict]:
         # Forsetningin z á að stýra x-falli en ekki y-falli
         tnode = self._terminal_nodes[node.start]
@@ -764,6 +791,10 @@ class ErrorFinder(ParseForestNavigator):
                 # Avoid suggesting the original text
                 return None
             start, end = obj.span
+            if start == end and self._is_place_name_in_case(self._tokens[start], variants):
+                # The word is already in the right case, as a place name
+                # and not the person name that it was taken for
+                return None
             return AnnotationDict(
                 text="Á sennilega að vera '{0}'".format(correct_np),
                 detail=(
@@ -901,6 +932,245 @@ class ErrorFinder(ParseForestNavigator):
             start=start,
             end=end,
             original=so.tidy_text,
+            suggest=suggest,
+        )
+
+    # The nominative of the reciprocal 'hvor' (of two) and 'hver' (of more
+    # than two), by number and gender. BÍN also has 'hvað' for 'hver' in the
+    # neuter singular, which is not the reciprocal ('hvert öðru')
+    _RECIPROCAL_NF: Mapping[str, Mapping[Tuple[str, str], str]] = {
+        "hvor": {
+            ("et", "kk"): "hvor",
+            ("et", "kvk"): "hvor",
+            ("et", "hk"): "hvort",
+            ("ft", "kk"): "hvorir",
+            ("ft", "kvk"): "hvorar",
+            ("ft", "hk"): "hvor",
+        },
+        "hver": {
+            ("et", "kk"): "hver",
+            ("et", "kvk"): "hver",
+            ("et", "hk"): "hvert",
+            ("ft", "kk"): "hverjir",
+            ("ft", "kvk"): "hverjar",
+            ("ft", "hk"): "hver",
+        },
+    }
+
+    # Adverbs that form one preposition with the preposition after them: the
+    # reciprocal pronoun goes in front of both ('pössuðu hvor upp á annan')
+    _RECIPROCAL_PREP_ADVERBS = frozenset(
+        ("upp", "niður", "inn", "út", "fram", "utan", "ofan", "innan", "neðan", "framan", "aftan")
+    )
+
+    @staticmethod
+    def _clause_nodes(clause: SimpleTree) -> List[SimpleTree]:
+        """Return the nodes of a clause, without those of the clauses
+        within it"""
+        result: List[SimpleTree] = []
+        stack = list(clause.children)
+        while stack:
+            n = stack.pop()
+            result.append(n)
+            if not n.is_terminal and not (n.match_tag("IP") or n.match_tag("CP") or n.match_tag("S")):
+                stack.extend(n.children)
+        return result
+
+    def _reciprocal_antecedent(self, tnode: SimpleTree) -> Optional[str]:
+        """The reciprocal 'hvor/hver ... annar' starts at the terminal tnode.
+        If its antecedent is the subject of its clause, in the nominative
+        and plural, return the gender of the subject ('' if not known);
+        otherwise return None. 'hvor' should then be in the nominative.
+        Where the subject is in an oblique case ('Þeim líkar vel hvorum við
+        annan'), or an object may be the antecedent ('kynnti þá hvorn fyrir
+        öðrum'), the oblique form is right, and None is returned too."""
+        start = tnode.span[0]
+        clause = tnode.enclosing_tag("IP")
+        if clause is None:
+            return None
+        # The reciprocal follows a verb of its clause, and no object: this
+        # leaves out questions ('Hverju öðru leyna þau?') and object antecedents
+        nodes = self._clause_nodes(clause)
+        if not any(n.is_terminal and n.tcat == "so" and n.span[0] < start for n in nodes):
+            return None
+        if any((n.match_tag("NP-OBJ") or n.match_tag("NP-IOBJ")) and n.span[1] < start for n in nodes):
+            return None
+        # The subject of an infinitive clause is that of the clause above it
+        ip: Optional[SimpleTree] = clause
+        subj: Optional[SimpleTree] = None
+        while ip is not None:
+            subj = next((n for n in self._clause_nodes(ip) if n.match_tag("NP-SUBJ")), None)
+            if subj is not None or not ip.match_tag("IP-INF"):
+                break
+            ip = ip.enclosing_tag("IP")
+        if subj is None:
+            return None
+        # The terminals of the subject, also those of coordinated noun phrases
+        terminals: List[SimpleTree] = []
+        coordinated = False
+        for ch in subj.children:
+            if ch.is_terminal:
+                terminals.append(ch)
+            elif ch.tag == "NP":
+                terminals.extend(c for c in ch.children if c.is_terminal)
+            elif ch.tag == "C":
+                coordinated = True
+        cases = {v for t in terminals for v in t.variants if v in CASE_NAMES}
+        if cases != {"nf"}:
+            return None
+        if not coordinated and not any("ft" in t.variants for t in terminals):
+            return None
+        genders = {v for t in terminals for v in t.variants if v in ("kk", "kvk", "hk")}
+        if len(genders) > 1:
+            # 'Jón og Anna': neuter
+            return "hk"
+        return genders.pop() if genders else ""
+
+    def _reciprocal_nominative(
+        self, hvor: SimpleTree, annar: SimpleTree, case: Optional[str], gender: str
+    ) -> Optional[str]:
+        """Return the nominative of the reciprocal pronoun at the terminal
+        hvor, in a number and gender that both it (in the given case, if any)
+        and 'annar' have, and that the subject has; None if that is not clear"""
+        lemma = hvor.lemma
+        forms = self._RECIPROCAL_NF.get(lemma)
+        if forms is None:
+            return None
+
+        def readings(t: SimpleTree, lemma: str, case: Optional[str]) -> set[Tuple[str, str]]:
+            """The (number, gender) pairs of the readings of a word in BÍN"""
+            result: set[Tuple[str, str]] = set()
+            for m in self._tokens[t.span[0]].meanings:
+                if m.ordfl == "fn" and m.stofn == lemma and "-" in m.beyging:
+                    g, rest = m.beyging.split("-", 1)
+                    c = CASE_OF_BIN_MARK.get(rest[:-2])
+                    if c is not None and (case is None or c == case) and rest[-2:] in ("ET", "FT"):
+                        result.add((rest[-2:].lower(), g.lower()))
+            return result
+
+        annar_case = next((v for v in annar.variants if v in CASE_NAMES), None)
+        if annar_case is None:
+            return None
+        candidates = {
+            x
+            for x in readings(hvor, lemma, case) & readings(annar, "annar", annar_case)
+            if not gender or x[1] == gender
+        }
+        word = hvor.text.lower()
+        if word in {forms[x] for x in candidates}:
+            # Already in the nominative ('á móti hvor öðrum')
+            return word
+        if len({g for _, g in candidates}) != 1:
+            # No reading, or the gender is not clear ('hvora aðra' can be
+            # feminine singular or masculine plural)
+            return None
+        # Singular of individuals, plural of groups: singular if both are there
+        number = "et" if any(n == "et" for n, _ in candidates) else "ft"
+        return forms[(number, next(iter(candidates))[1])]
+
+    def AðvörunGagnkvæmt(self, txt: str, variants: str, node: Node) -> Optional[AnnotationDict]:
+        """The reciprocal pronoun in the case of the object, as in
+        'Þeir hjálpuðu hvorum öðrum', instead of the case of the subject:
+        'Þeir hjálpuðu hvor öðrum'"""
+        start, end = self.node_span(node)
+        if end != start + 1:
+            return None
+        # The terminal nodes are indexed by the position of the token in the
+        # parse, which leaves out some punctuation; the span is in tokens
+        tnode = self._terminal_nodes[node.start]
+        annar = self._terminal_nodes[node.start + 1]
+        parent = tnode.parent
+        if parent is None or not (parent.match_tag("NP-OBJ") or parent.match_tag("NP-IOBJ")):
+            # Not as a possessive ('lásu bækur hvors annars'): that form
+            # is common, and left alone
+            return None
+        if node.start > 0:
+            prev = self._terminal_nodes[node.start - 1]
+            word = prev.text.lower()
+            if (
+                prev.tcat not in ("so", "pfn")
+                and variants in Prepositions.PP.get(word, ())
+                and word not in self._RECIPROCAL_PREP_ADVERBS
+            ):
+                # A preposition that the parser did not read as one ('standa
+                # andspænis hvorum öðrum'): the preposition should go between
+                # the pronouns, and changing the case alone is not right
+                return None
+        gender = self._reciprocal_antecedent(tnode)
+        if gender is None:
+            return None
+        hvor = self._reciprocal_nominative(tnode, annar, variants, gender)
+        if hvor is None or hvor == tnode.text.lower():
+            return None
+        original = self.node_text(node, original_case=True)
+        suggest = emulate_case(f"{hvor} {annar.text}", template=original)
+        return AnnotationDict(
+            text=f"Á sennilega að vera '{suggest}'",
+            detail=(
+                f"Í gagnkvæmu fornafni stendur '{tnode.lemma}' í sama falli og gerandinn, "
+                "hér frumlagið í nefnifalli, en 'annar' í því falli sem sögnin stýrir, "
+                f"til dæmis 'Þeir hjálpuðu {tnode.lemma} öðrum'."
+            ),
+            start=start,
+            end=end,
+            original=original,
+            suggest=suggest,
+        )
+
+    def AðvörunGagnkvæmtFs(self, txt: str, variants: str, node: Node) -> Optional[AnnotationDict]:
+        """A preposition in front of the reciprocal pronoun, as in
+        'Þeir töluðu við hvorn annan', instead of between its two parts:
+        'Þeir töluðu hvor við annan'"""
+        # The terminal nodes are indexed by the position of the token in the
+        # parse, which leaves out some punctuation; the span is in tokens
+        first = node.start
+        tnode = self._terminal_nodes[first]
+        hvor_node = self._terminal_nodes[node.end - 2]
+        annar = self._terminal_nodes[node.end - 1]
+        if annar.span[0] - tnode.span[0] != node.end - 1 - first:
+            # Punctuation within ('„versla við“ hvort annað')
+            return None
+        pp = tnode.enclosing_tag("PP")
+        if pp is None or (pp.parent is not None and pp.parent.match_tag("NP")):
+            # Within a noun phrase ('skilningur aðilanna á hvor öðrum'), the
+            # antecedent is often not the subject
+            return None
+        if first > 0:
+            prev = self._terminal_nodes[first - 1]
+            word = prev.text.lower()
+            if (
+                prev.tcat == "ao"
+                and (
+                    word in self._RECIPROCAL_PREP_ADVERBS
+                    or (word == "á" and tnode.text.lower() == "móti" and hvor_node is self._terminal_nodes[first + 1])
+                )
+                and prev.span[0] == tnode.span[0] - 1
+            ):
+                # 'pössuðu upp á hvorn annan': 'hvor upp á annan';
+                # 'léku á móti hvort öðru': 'hvort á móti öðru'
+                tnode = prev
+        start, end = tnode.span[0], annar.span[0]
+        gender = self._reciprocal_antecedent(tnode)
+        if gender is None:
+            return None
+        hvor = self._reciprocal_nominative(hvor_node, annar, None, gender)
+        if hvor is None:
+            return None
+        lemma = hvor_node.lemma
+        prep = " ".join(t.txt for t in self._tokens[start : hvor_node.span[0]])
+        original = correct_spaces(" ".join(t.txt for t in self._tokens[start : end + 1]))
+        suggest = emulate_case(f"{hvor} {prep} {annar.text}", template=original)
+        return AnnotationDict(
+            text=f"Á sennilega að vera '{suggest}'",
+            detail=(
+                f"Í gagnkvæmu fornafni stendur forsetningin á milli '{lemma}' og 'annar', "
+                f"til dæmis 'Þeir töluðu {lemma} við annan'. '{lemma.capitalize()}' er "
+                "í sama falli og gerandinn, hér frumlagið í nefnifalli, en forsetningin "
+                "stýrir falli 'annar'."
+            ),
+            start=start,
+            end=end,
+            original=original,
             suggest=suggest,
         )
 

@@ -323,7 +323,7 @@ class GreynirCorrectAPI:
         if not self.do_grammar_check:
             # Only run the spelling correction
             return CorrectionResult(
-                sentences=[CorrectedSentence(tokens=corrected_tokens, parsed=False)],
+                sentences=[CorrectedSentence(tokens=_without_parse(corrected_tokens), parsed=False)],
                 flesch_result=flesch_result,
                 rare_words=rare_words,
             )
@@ -334,7 +334,7 @@ class GreynirCorrectAPI:
             if not self._sentence_contains_error(corrected_tokens):
                 # The sentence is probably correct, so we skip the rest of the processing
                 return CorrectionResult(
-                    sentences=[CorrectedSentence(tokens=corrected_tokens, parsed=False)],
+                    sentences=[CorrectedSentence(tokens=_without_parse(corrected_tokens), parsed=False)],
                     flesch_result=flesch_result,
                     rare_words=rare_words,
                 )
@@ -357,6 +357,15 @@ class GreynirCorrectAPI:
         # Filter annotations based on ignore rules
         result.filter_annotations(ignore_rules=ignore_rules or frozenset())
         return result
+
+
+def _without_parse(tokens: List[CorrectToken]) -> List[CorrectToken]:
+    """Remove the token-level errors that depend on context, which
+    is not known without a parse (see CorrectToken.keep_without_parse())"""
+    for t in tokens:
+        if not t.keep_without_parse():
+            t.set_error(None)
+    return tokens
 
 
 def check_errors(**options: Any) -> str:

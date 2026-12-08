@@ -113,7 +113,10 @@ def test_dir_loc_keeps_phrase(api: reynir_correct.GreynirCorrectAPI) -> None:
         ("Ég hitti hana inn í búðinni.", "inn í búðinni", "inni í búðinni", "Ég hitti hana inni í búðinni."),
         ("Út á túni voru börnin.", "Út á túni", "Úti á túni", "Úti á túni voru börnin."),
         # dir_loc_ut_um()
-        ("Hann var oft út um allt.", "út um allt", "úti um allt", "Hann var oft úti um allt."),
+        ("Hann var oft út um nætur.", "út um nætur", "úti um nætur", "Hann var oft úti um nætur."),
+        # dir_loc_everywhere()
+        ("Bækurnar voru út um allt.", "út um allt", "úti um allt", "Bækurnar voru úti um allt."),
+        ("Út um allan bæ var drasl.", "Út um allan bæ", "Úti um allan bæ", "Úti um allan bæ var drasl."),
         # dir_loc_simple(), where the span starts at the verb
         ("Þau eru niður í bæ.", "eru niður í bæ", "eru niðri í bæ", "Þau eru niðri í bæ."),
         # dir_loc_comp(), which was right
@@ -177,6 +180,53 @@ def test_vera_að_keeps_words(api: reynir_correct.GreynirCorrectAPI) -> None:
         assert text == result
 
 
+def test_reciprocal_moves_preposition(api: reynir_correct.GreynirCorrectAPI) -> None:
+    """The reciprocal 'hvor/hver ... annar' gets the case of the subject, and a
+    preposition goes between its two parts; the span covers the preposition"""
+    for sentence, code, original, suggestion, result in [
+        (
+            "Vinirnir tveir treysta hvorum öðrum.",
+            "P_NT_Gagnkvæmt/w",
+            "hvorum öðrum",
+            "hvor öðrum",
+            "Vinirnir tveir treysta hvor öðrum.",
+        ),
+        (
+            "Jón og Anna hjálpuðu hvoru öðru.",
+            "P_NT_Gagnkvæmt/w",
+            "hvoru öðru",
+            "hvort öðru",
+            "Jón og Anna hjálpuðu hvort öðru.",
+        ),
+        (
+            "Tvíburarnir töluðu við hvorn annan allt kvöldið.",
+            "P_NT_GagnkvæmtFs/w",
+            "við hvorn annan",
+            "hvor við annan",
+            "Tvíburarnir töluðu hvor við annan allt kvöldið.",
+        ),
+        # Already in the nominative, but in the wrong place
+        (
+            "Við kepptum á móti hvor öðrum.",
+            "P_NT_GagnkvæmtFs/w",
+            "á móti hvor öðrum",
+            "hvor á móti öðrum",
+            "Við kepptum hvor á móti öðrum.",
+        ),
+        # An adverb that goes with the preposition
+        (
+            "Við pössum upp á hvort annað.",
+            "P_NT_GagnkvæmtFs/w",
+            "upp á hvort annað",
+            "hvort upp á annað",
+            "Við pössum hvort upp á annað.",
+        ),
+    ]:
+        annotations, text = corrected(api, sentence)
+        assert annotations == [(code, original, suggestion)], sentence
+        assert text == result
+
+
 def test_original_is_text_of_span(api: reynir_correct.GreynirCorrectAPI) -> None:
     """For an annotation of more than one token that has a suggestion, 'original'
     is the text of those tokens. A handler whose 'original' is one word of the
@@ -197,6 +247,7 @@ def test_original_is_text_of_span(api: reynir_correct.GreynirCorrectAPI) -> None
         "Þar að leiðandi fór hann heim af sjálfu sér.",
         "Ég vill fara heim í auknu mæli.",
         "Hann hljóp allt kvað fætur toga, jafnvel þó hann væri þreyttur.",
+        "Tvíburarnir töluðu við hvorn annan allt kvöldið.",
     ]
     checked = 0
     for sentence in sentences:

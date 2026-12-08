@@ -322,15 +322,15 @@ def test_verb_líst(api):
     # check_sentence(rc, s, [(2, 2, "P_WRONG_OP_FORM")])
     check_sentence(api, s, [(2, 2, "Ý4Í")])
     s = "Eins og fram hefur komið lýst mér vel á þetta."
-    check_sentence(api, s, [(5, 5, "Ý4Í")])
+    check_sentence(api, s, [(5, 5, "P_WRONG_OP_FORM")])
+    # 'lýst' is a correct form of 'lýsa': the Ritmyndir error 'lýst' -> 'líst'
+    # is only reported where the parse needs 'líst'
     s = "Jón hefur lýst sinni afstöðu til málsins."
-    # TODO: 'Corrected' at token-level, in the works to fix at sentence-level
-    # check_sentence(rc, s, [])
+    check_sentence(api, s, [])
     s = "Þegar leið á kvöldið var gangstéttin lýst með ljósum."
-    # check_sentence(rc, s, [], ignore_warnings=True)
-    # TODO: The following gets no annotation:
-    "Ég verð að segja að mér lýst ekkert á þetta."
-    check_sentence(api, s, [(6, 6, "Ý4Í")])
+    check_sentence(api, s, [])
+    # TODO: The following gets no annotation, as 'lýst' is parsed as an adjective:
+    # "Ég verð að segja að mér lýst ekkert á þetta."
 
 
 def test_dir_loc(api):
@@ -377,8 +377,89 @@ def test_dir_loc(api):
     check_sentence(api, s, [(3, 5, "P_DIR_LOC")])
     s = "Hann geymdi bókina inn í skáp."
     check_sentence(api, s, [(3, 5, "P_DIR_LOC")])
-    s = "Illgresið er út um allt."
+    # 'út um allt' and the like ('everywhere'): 'út' where something goes,
+    # 'úti' where something is (issue #76). Only a verb of state is annotated.
+    for s, span in [
+        ("Illgresið er út um allt.", (2, 4)),
+        ("Bækurnar voru út um allt.", (2, 4)),
+        ("Í íbúðinni var drasl út um allt.", (4, 6)),
+        ("Það var drasl út um allt í íbúðinni.", (3, 5)),
+        ("Út um allt var drasl.", (0, 2)),
+        ("Bækurnar hafa verið út um allt.", (3, 5)),
+        ("Bækurnar voru út um allan bæ.", (2, 5)),
+        ("Það eru mýs út um allt hús.", (3, 6)),
+        ("Hann á vini út um allt land.", (3, 6)),
+    ]:
+        check_sentence(api, s, [(span[0], span[1], "P_DIR_LOC")])
+    for s in [
+        # Where something is: 'úti'
+        "Í íbúðinni var drasl úti um allt.",
+        "Bækurnar voru úti um allt.",
+        "Úti um allt var drasl.",
+        # Where something goes: 'út'
+        "Innihaldið fór út um allt.",
+        "Vatnið sullaðist út um allt.",
+        "Vatnið flæddi út um allt gólf.",
+        "Krakkarnir hlupu út um allt.",
+        "Hann dreifði bókunum út um allt.",
+        "Bókunum var dreift út um allt.",
+        "Bækurnar voru komnar út um allt.",
+        "Bækurnar voru dreifðar út um allt.",
+        "Fréttin barst út um allan bæ.",
+        "Umræðan fór út um víðan völl.",
+        "Vatnið er að sullast út um allt.",
+        "Hann hefur verið að þvælast út um allt.",
+        "Hann var á ferðinni út um allt land.",
+        "Út um allt hafði vatnið flætt.",
+        # The idioms keep 'út' in both senses
+        "Bækurnar voru út um allar trissur.",
+        "Umræðan var út um víðan völl.",
+        # Verbs that can be either are left alone
+        "Vegir liggja út um allt.",
+        "Hárið á honum stóð út um allt.",
+        # Not the verb's own phrase
+        "Hann sendi bréf til fólks út um allt land.",
+        "Fólk út um allt land fór á kjörstað.",
+    ]:
+        check_sentence(api, s, [])
+    s = "Nú er út um hann."
     check_sentence(api, s, [(2, 4, "P_DIR_LOC")])
+    s = "Hann var oft út um nætur."
+    check_sentence(api, s, [(3, 5, "P_DIR_LOC")])
+    # A verb of motion or a particle verb takes 'út', 'inn', 'upp' or
+    # 'niður', and the phrase after it is not where the adverb points
+    # (issue #76)
+    for s in [
+        "Allir krakkarnir fóru út í frímínútum.",
+        "Krakkarnir gengu út í frímínútum.",
+        "Krakkarnir hlupu inn í frímínútum.",
+        "Krakkarnir fóru niður í frímínútum.",
+        "Krakkarnir fóru út í rigningunni.",
+        "Hann hafði farið út í frímínútum.",
+        "Ég ætla að fara út í frímínútum.",
+        "Átök brutust út í borginni.",
+        "Bókin var gefin út í Frakklandi.",
+        "Þyrlan var kölluð út um leið.",
+        "Honum var sagt upp á skrifstofunni.",
+        "Við vorum komin niður í bæ klukkan sjö.",
+        "Tollurinn var lækkaður niður í tíu prósent.",
+    ]:
+        check_sentence(api, s, [])
+    # With verbs of state and activity it is still an error, whatever
+    # the phrase after it
+    s = "Krakkarnir voru út í frímínútum."
+    check_sentence(api, s, [(2, 4, "P_DIR_LOC")])
+    s = "Krakkarnir léku sér út í frímínútum."
+    check_sentence(api, s, [(3, 5, "P_DIR_LOC")])
+    s = "Hann er út í garði."
+    check_sentence(api, s, [(2, 4, "P_DIR_LOC")])
+    s = "Börnin leika sér út á túni."
+    check_sentence(api, s, [(3, 5, "P_DIR_LOC")])
+    s = "Sjúkraflutningamenn fundu hjónin inn á baðherbergi."
+    check_sentence(api, s, [(3, 5, "P_DIR_LOC")])
+    # A phrase between the verb and the adverb: the adverb is not the verb's
+    s = "Hann hafi komist í snertingu við harðari efni inn á heimilinu."
+    check_sentence(api, s, [(8, 10, "P_DIR_LOC")])
     #    s = "Hann læsti sig inn í gær."
     #    check_sentence(rc, s, [(1, 4, "P_DIR_LOC")])
     s = "Hún gaf það upp í fréttum."
