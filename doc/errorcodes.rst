@@ -46,6 +46,11 @@ Other categories currently covered are:
 || ``N003``  |  Informal combination of punctuation marks (??!!). A warning is given.                       |
 +------------+----------------------------------------------------------------------------------------------+
 || ``P_xxx`` |  Phrase error codes. Description for each type is provided within error annotations.         |
+||           |  Among them:                                                                                 |
+||           |  ``P_NT_Gagnkvæmt``: the first part of the reciprocal pronoun in the case of the             |
+||           |  object, not of the subject ('hjálpuðu hvorum öðrum' > 'hvor öðrum'). A warning.             |
+||           |  ``P_NT_GagnkvæmtFs``: a preposition in front of the reciprocal pronoun, not between         |
+||           |  its parts ('töluðu við hvorn annan' > 'hvor við annan'). A warning.                         |
 +------------+----------------------------------------------------------------------------------------------+
 || ``S001``  |  Common errors that cannot be interpreted as other words. Should be corrected.               |
 +------------+----------------------------------------------------------------------------------------------+

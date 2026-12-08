@@ -180,6 +180,53 @@ def test_vera_að_keeps_words(api: reynir_correct.GreynirCorrectAPI) -> None:
         assert text == result
 
 
+def test_reciprocal_moves_preposition(api: reynir_correct.GreynirCorrectAPI) -> None:
+    """The reciprocal 'hvor/hver ... annar' gets the case of the subject, and a
+    preposition goes between its two parts; the span covers the preposition"""
+    for sentence, code, original, suggestion, result in [
+        (
+            "Vinirnir tveir treysta hvorum öðrum.",
+            "P_NT_Gagnkvæmt/w",
+            "hvorum öðrum",
+            "hvor öðrum",
+            "Vinirnir tveir treysta hvor öðrum.",
+        ),
+        (
+            "Jón og Anna hjálpuðu hvoru öðru.",
+            "P_NT_Gagnkvæmt/w",
+            "hvoru öðru",
+            "hvort öðru",
+            "Jón og Anna hjálpuðu hvort öðru.",
+        ),
+        (
+            "Tvíburarnir töluðu við hvorn annan allt kvöldið.",
+            "P_NT_GagnkvæmtFs/w",
+            "við hvorn annan",
+            "hvor við annan",
+            "Tvíburarnir töluðu hvor við annan allt kvöldið.",
+        ),
+        # Already in the nominative, but in the wrong place
+        (
+            "Við kepptum á móti hvor öðrum.",
+            "P_NT_GagnkvæmtFs/w",
+            "á móti hvor öðrum",
+            "hvor á móti öðrum",
+            "Við kepptum hvor á móti öðrum.",
+        ),
+        # An adverb that goes with the preposition
+        (
+            "Við pössum upp á hvort annað.",
+            "P_NT_GagnkvæmtFs/w",
+            "upp á hvort annað",
+            "hvort upp á annað",
+            "Við pössum hvort upp á annað.",
+        ),
+    ]:
+        annotations, text = corrected(api, sentence)
+        assert annotations == [(code, original, suggestion)], sentence
+        assert text == result
+
+
 def test_original_is_text_of_span(api: reynir_correct.GreynirCorrectAPI) -> None:
     """For an annotation of more than one token that has a suggestion, 'original'
     is the text of those tokens. A handler whose 'original' is one word of the
@@ -200,6 +247,7 @@ def test_original_is_text_of_span(api: reynir_correct.GreynirCorrectAPI) -> None
         "Þar að leiðandi fór hann heim af sjálfu sér.",
         "Ég vill fara heim í auknu mæli.",
         "Hann hljóp allt kvað fætur toga, jafnvel þó hann væri þreyttur.",
+        "Tvíburarnir töluðu við hvorn annan allt kvöldið.",
     ]
     checked = 0
     for sentence in sentences:

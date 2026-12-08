@@ -1194,11 +1194,66 @@ def test_verb_agreement(verbose=False):
 
 
 def test_hvor_annar(verbose=False):
-    # s = "Drengirnir héldu fast utan um hvorn annan."
-    # check_sentence(api, s, [(3, 7, "P_NT_HvorAnnar")])      # TODO engin villa greinist; eftir að útfæra villureglu
-    # s = "Hringirnir voru í hvorum öðrum."
-    # check_sentence(api, s, [(2, 5, "P_NT_HvorAnnar")])      # TODO engin villa greinist; eftir að útfæra villureglu
-    pass
+    # The reciprocal in the case of the object, not that of the subject
+    s = "Jón og Gunnar hjálpuðu hvorum öðrum með verkefnið."
+    check_sentence(api, s, [(4, 5, "P_NT_Gagnkvæmt/w")])
+    s = "Anna og Sigga sakna hvorrar annarrar."
+    check_sentence(api, s, [(4, 5, "P_NT_Gagnkvæmt/w")])
+    s = "Þær gáfu hvorri annarri gjafir."
+    check_sentence(api, s, [(2, 3, "P_NT_Gagnkvæmt/w")])
+    s = "Menn eru tilbúnir að bakka upp hvern annan."
+    check_sentence(api, s, [(6, 7, "P_NT_Gagnkvæmt/w")])
+    # A preposition in front of the reciprocal, not between its parts
+    s = "Systurnar tvær horfðu á hvora aðra og hlógu."
+    check_sentence(api, s, [(3, 5, "P_NT_GagnkvæmtFs/w")])
+    s = "Drengirnir héldu fast utan um hvorn annan."
+    check_sentence(api, s, [(3, 6, "P_NT_GagnkvæmtFs/w")])
+    s = "Hringirnir voru í hvorum öðrum."
+    check_sentence(api, s, [(2, 4, "P_NT_GagnkvæmtFs/w")])
+    # The standard forms
+    s = "Jón og Gunnar hjálpuðu hvor öðrum með verkefnið."
+    check_sentence(api, s, [])
+    s = "Tvíburarnir töluðu hvor við annan allt kvöldið."
+    check_sentence(api, s, [])
+    s = "Gestir sýndu hver öðrum virðingu."
+    check_sentence(api, s, [])
+    # The possessive is left alone
+    s = "Þeir lásu bækur hvors annars."
+    check_sentence(api, s, [])
+    # The subject is not in the nominative, so 'hvor' is not either
+    s = "Þeim líkar vel hvorum við annan."
+    check_sentence(api, s, [])
+    s = "Okkur þykir vænt um hvort annað."
+    check_sentence(api, s, [])
+    # An object may be the antecedent
+    s = "Ég kynnti mennina fyrir hvorum öðrum."
+    check_sentence(api, s, [])
+    # Questions, and 'annar hvor'
+    s = "Við hvern annan ætti hann að tala?"
+    check_sentence(api, s, [])
+    s = "Annar hvor þeirra kom."
+    check_sentence(api, s, [])
+    s = "Hann kemur annan hvern dag."
+    check_sentence(api, s, [])
+    # Not a reciprocal
+    s = "Hann talaði við hvern annan mann."
+    check_sentence(api, s, [])
+
+
+def test_correct_sentences_are_parsed(verbose=False):
+    # Correct sentences that were not parsed, and got E001 (issue #77):
+    # the reciprocal 'hvor öðrum' in its standard form...
+    for s in [
+        "Jón og Gunnar hjálpuðu hvor öðrum með verkefnið.",
+        "Anna og Sigga sakna hvor annarrar.",
+        "Vinirnir tveir treysta hvor öðrum.",
+        # ...and verbs with the clitic '-tu'
+        "Viltu rétta mér höndina?",
+        "Viltu sýna mér myndirnar?",
+        "Að sjálfsögðu máttu koma með.",
+        "Fyrst þú ert búinn að læra máttu fara út.",
+    ]:
+        check_sentence(api, s, [])
 
 
 def test_phrasing(verbose=False):
