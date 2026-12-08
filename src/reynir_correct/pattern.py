@@ -1818,6 +1818,108 @@ class PatternMatcher:
             )
         )
 
+    def vegna_case(self, match: SimpleTree) -> None:
+        """'vegna' with a noun phrase that is not in the genitive, where the
+        parser has found a way around the error. The grammar rule for a
+        preposition with a wrong case is a last resort and loses to any
+        reading without an error, so that these went unnoticed. There are
+        two such readings. In the first, 'vegna' is a form of the adjective
+        'veginn', which agrees with many nouns in other cases ('Ég kom of
+        seint vegna umferðina' as 'the weighed traffic', object of the
+        verb). As an adjective, 'vegna' is next to unknown outside weighted
+        averages ('miðað við vegna meðalvexti'). The second is described
+        below."""
+        if not match.is_terminal or match.text.lower() != "vegna":
+            return
+        parent = match.parent
+        if parent is None:
+            return
+        before = [t for t in self._terminal_nodes if t.span[1] < match.span[0]]
+        # The last token that the noun phrase after 'vegna' can reach
+        limit = self._terminal_nodes[-1].span[1]
+        if match.tcat == "lo":
+            if before and "ef" in before[-1].all_variants:
+                # 'vegna' may stand after its phrase: 'hvers vegna', 'þess vegna'
+                return
+            limit = parent.span[1]
+        elif match.tcat == "fs":
+            # The other way around the error: 'vegna' after its phrase
+            # ('sýningarinnar vegna'), where the phrase is a word in front
+            # that does not show its case, and the noun after 'vegna' is an
+            # argument of the verb. 'Hún var heima vegna veikindum' is read
+            # as 'heima vegna' (of the noun 'heima', as in 'eiga heima') +
+            # a dative with 'vera' (the frame of 'Hann var öllum til ama');
+            # 'Hann var fjarverandi vegna veikindum' in the same way.
+            pp = parent.parent
+            if pp is None or not (pp.tag or "").startswith("PP"):
+                return
+            phrase = [leaf for leaf in pp.leaves if leaf.span[1] < match.span[0]]
+            if len(phrase) != 1 or pp.span[1] != match.span[1]:
+                return
+            word = phrase[0]
+            if word.tcat not in ("no", "lo") or (word.nominative or "").lower() != word.text.lower():
+                # A word that shows the genitive: 'barnanna vegna', 'þess vegna'
+                return
+        else:
+            return
+        # The words that stand with 'vegna', up to and including the noun
+        words: List[SimpleTree] = []
+        last = match.span[1]
+        for t in self._terminal_nodes:
+            if t.span[0] <= match.span[1]:
+                continue
+            if t.span[0] != last + 1 or t.span[1] > limit:
+                # Not the next token: punctuation in between ('vegna „uppreist æru“-málsins')
+                return
+            if t.tcat not in ("lo", "fn", "to", "töl", "eo", "no"):
+                return
+            words.append(t)
+            last = t.span[1]
+            if t.tcat == "no":
+                break
+        if not words or words[-1].tcat != "no":
+            return
+        noun = words[-1]
+        if "ef" in noun.all_variants or noun.lemma.replace("-", "").startswith("meðal"):
+            return
+        if " " in noun.text or noun.text.startswith("-") or noun.text.endswith("-"):
+            # 'vegna rifbeins- og upphandleggsbrots'
+            return
+        _, meanings = BIN.lookup(noun.text.lower())
+        if any("EF" in m.mark or m.ofl in ("ao", "fs") for m in meanings):
+            # The word can be a genitive, of another noun than the parser
+            # chose ('vegna ótta'), or an adverb ('vegna sunnan hvassviðris')
+            return
+        start, end = words[0].span[0], noun.span[1]
+        original = self.span_text(start, end)
+        # An adjective is weak with a definite noun or after a demonstrative pronoun
+        weak = "gr" in noun.all_variants or any(t.tcat == "fn" and t.lemma in ("sá", "þessi", "hinn") for t in words)
+        agreement = tuple(v for v in noun.all_variants if v in ("et", "ft", "kk", "kvk", "hk"))
+        forms: List[str] = []
+        for t in words:
+            form = ""
+            if t.tcat == "eo":
+                form = t.text
+            elif t.tcat == "lo" and not {"mst", "est", "esb", "evb"} & set(t.all_variants):
+                form = self.get_wordform(t.text.lower(), t.lemma, "lo", ("ef", "fvb" if weak else "fsb") + agreement)
+            forms.append(form or t.genitive or t.text)
+        suggest = correct_spaces(" ".join(forms))
+        if suggest == original:
+            return
+        self._ann.append(
+            Annotation(
+                start=start,
+                end=end,
+                # The same code as for the grammar rule VillaFsMeðFallstjórn,
+                # which annotates this error where the parser has no way around it
+                code="P_NT_FsMeðFallstjórn",
+                text=f"Á sennilega að vera '{suggest}'",
+                detail="Forsetningin 'vegna' stýrir eignarfalli.",
+                original=original,
+                suggest=suggest,
+            )
+        )
+
     def mood_sub(self, kind: str, match: SimpleTree) -> None:
         """Subjunctive mood, present tense, is used instead of indicative
         in conditional ("COND"), purpose ("PURP"), relative ("REL")
@@ -3204,6 +3306,24 @@ class PatternMatcher:
                 "niður",  # Trigger lemma for this pattern
                 "VP > [ VP > { 'vera' } .* PP > { ADVP > { 'niður' } P > { 'í' } NP } ]",
                 lambda match: self.dir_loc_simple(match),
+                None,
+            )
+        )
+        # 'vegna' + a wrong case, read as the adjective 'veginn'
+        self.add_pattern(
+            (
+                "veginn",  # Trigger lemma for this pattern
+                "'veginn'",
+                lambda match: self.vegna_case(match),
+                None,
+            )
+        )
+        # ...or as a preposition that stands after its phrase
+        self.add_pattern(
+            (
+                "vegna",  # Trigger lemma for this pattern
+                "'vegna'",
+                lambda match: self.vegna_case(match),
                 None,
             )
         )

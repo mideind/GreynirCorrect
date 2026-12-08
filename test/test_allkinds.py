@@ -1329,6 +1329,76 @@ def test_verb_arguments(verbose=False):
     check_sentence(api, s, [(3, 3, "P_NT_FsMeðFallstjórn")])
 
 
+def test_vegna_case(verbose=False):
+    # 'vegna' governs the genitive. With another case after it, the
+    # reading of 'vegna' as a form of the adjective 'veginn' (or as an
+    # adverb) used to win over the error rule (issue #78).
+    check_sentence(api, "Leiknum var frestað vegna rigningu.", [(4, 4, "P_NT_FsMeðFallstjórn")])
+    result = api.correct("Leiknum var frestað vegna rigningu.")
+    a = result.sentences[0].annotations[0]
+    assert a.text == "Á sennilega að vera 'rigningar'"
+    assert a.suggest == "rigningar"
+    check_sentence(api, "Gatan var breikkuð vegna aukningu á umferð.", [(4, 6, "P_NT_FsMeðFallstjórn")])
+    check_sentence(api, "Skólanum var lokað vegna bilun í hitakerfinu.", [(4, 6, "P_NT_FsMeðFallstjórn")])
+    check_sentence(api, "Leiknum var frestað vegna mikla rigningu.", [(4, 5, "P_NT_FsMeðFallstjórn")])
+    check_sentence(api, "Leiknum var frestað vegna snjó.", [(4, 4, "P_NT_FsMeðFallstjórn")])
+    check_sentence(api, "Leiknum var frestað vegna Guðrún.", [(4, 4, "P_NT_FsMeðFallstjórn")])
+    # Where the noun agrees with 'vegna' as a form of the adjective 'veginn',
+    # the parser finds a reading without an error ('the weighed traffic' as
+    # the object of the verb); these are annotated by PatternMatcher.vegna_case()
+    for s, start, end, suggest in (
+        ("Ég kom of seint vegna umferðina.", 5, 5, "umferðarinnar"),
+        ("Vegna umferðina kom ég of seint.", 1, 1, "umferðarinnar"),
+        ("Hann missti vinnuna vegna kreppuna.", 4, 4, "kreppunnar"),
+        ("Leiknum var frestað vegna veðrið.", 4, 4, "veðursins"),
+        ("Við hættum við vegna storminn.", 4, 4, "stormsins"),
+        ("Hann komst ekki vegna vinnuna.", 4, 4, "vinnunnar"),
+        ("Ég kom of seint vegna mikla umferð.", 5, 6, "mikillar umferðar"),
+        ("Hún komst ekki vegna veiku börnin.", 4, 5, "veiku barnanna"),
+        # ...or reads 'vegna' as standing after a word that does not show
+        # its case ('heima vegna', as 'barnanna vegna')
+        ("Hún var heima vegna veikindum.", 4, 4, "veikinda"),
+        ("Hann var fjarverandi vegna veikindum.", 4, 4, "veikinda"),
+    ):
+        check_sentence(api, s, [(start, end, "P_NT_FsMeðFallstjórn")])
+        a = api.correct(s).sentences[0].annotations[0]
+        assert a.suggest == suggest
+        assert a.detail == "Forsetningin 'vegna' stýrir eignarfalli."
+    # Correct uses, including the postposed preposition, nouns whose
+    # genitive is the same as another case, the verb 'vegna' and names
+    for s in (
+        "Leiknum var frestað vegna rigningar.",
+        "Gatan var breikkuð vegna aukinnar umferðar.",
+        "Hún kom ekki vegna þess að hún var veik.",
+        "Fluginu var aflýst vegna veðurs.",
+        "Fundinum var frestað vegna hans.",
+        "Leiknum var frestað vegna mikillar rigningar í gær.",
+        "Hann var heima vegna veiki.",
+        "Hún grét vegna gleði.",
+        "Þess vegna fór hann heim.",
+        "Hvers vegna fór hann heim?",
+        "Hann spurði hvers vegna Jón kom ekki.",
+        "Mín vegna máttu fara.",
+        "Einhverra hluta vegna kom hann ekki.",
+        "Hann gerði þetta barnanna vegna.",
+        "Tré voru beggja vegna vegarins.",
+        "Honum vegnar vel í nýja starfinu.",
+        "Henni hefur vegnað vel.",
+        "Fundinum var frestað vegna Jóns.",
+        "Fundinum var frestað vegna Guðrúnar Helgadóttur.",
+        "Leiknum var frestað vegna Covid.",
+        "Ég kom of seint vegna umferðarinnar.",
+        "Hún var heima vegna veikinda.",
+        "Hann var fjarverandi vegna veikinda.",
+        "Öryggis vegna er börnum bannað að fara inn.",
+        "Hann spurði hvers vegna umferðin væri svona mikil.",
+        # 'vegna' as a form of the adjective 'veginn'
+        "Vextirnir miðast við vegna meðalvexti bankanna.",
+        "Vegna meðaltalið var hærra en í fyrra.",
+    ):
+        check_sentence(api, s, [])
+
+
 def test_complex_sentences(verbose=False):
     _ = (
         "Drengurinn dreif sig inn þegar hann heyrði í bjöllunni af því að hann "
