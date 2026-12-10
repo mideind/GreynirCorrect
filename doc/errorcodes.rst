@@ -51,6 +51,8 @@ Other categories currently covered are:
 ||           |  object, not of the subject ('hjálpuðu hvorum öðrum' > 'hvor öðrum'). A warning.             |
 ||           |  ``P_NT_GagnkvæmtFs``: a preposition in front of the reciprocal pronoun, not between         |
 ||           |  its parts ('töluðu við hvorn annan' > 'hvor við annan'). A warning.                         |
+||           |  ``P_MISSING_WORD``: a phrase that is usually written with a word which is not there         |
+||           |  ('á eigin spýtur' > 'upp á eigin spýtur'). A warning.                                       |
 +------------+----------------------------------------------------------------------------------------------+
 || ``S001``  |  Common errors that cannot be interpreted as other words. Should be corrected.               |
 +------------+----------------------------------------------------------------------------------------------+

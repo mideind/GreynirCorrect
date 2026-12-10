@@ -69,10 +69,10 @@ tilefni
 fékk       Endurtekið orð ('fékk') ætti að fella burt
 Daninn     Orð á að byrja á hástaf: 'daninn'
 vilja      Orðasambandið 'vilja sýnum framgengt' var leiðrétt í 'vilja sínum framgengt'
-sínum      Rita á 'sýnum' sem 'sínum'
+sínum
 framgengt
 í          Orðasambandið 'í auknu mæli' var leiðrétt í 'í auknum mæli'
-auknum     Rita á 'auknu' sem 'auknum'
+auknum
 mæli
 .
 ```
@@ -129,8 +129,8 @@ Output:
 
 ```
 Pál, vin minn, langaði að horfa á sjónvarpið.
-009-009: S004                 Orðið 'sjónnvarpið' var leiðrétt í 'sjónvarpið' | 'sjónnvarpið' -> 'sjónvarpið'
 000-004: P_WRONG_CASE_þgf_þf  Á líklega að vera 'Pál, vin minn,' | 'Páli, vini mínum,' -> 'Pál, vin minn,'
+009-009: S004                 Orðið 'sjónnvarpið' var leiðrétt í 'sjónvarpið' | 'sjónnvarpið' -> 'sjónvarpið'
 ```
 
 The first line is the text with both the token-level corrections and the
@@ -372,7 +372,7 @@ $ echo "Ég kláraði verkefnið þrátt fyrir að ég var þreittur." | correct
       {"k":6,"x":"þrátt fyrir","o":" þrátt fyrir","i":20},
       {"k":6,"x":"að","o":" að","i":32},
       {"k":6,"x":"ég","o":" ég","i":35},
-      {"k":6,"x":"væri","o":" var","i":38},
+      {"k":6,"x":"var","o":" var","i":38},
       {"k":6,"x":"þreyttur","o":" þreittur","i":42},
       {"k":1,"x":".","o":".","i":51}
    ],
@@ -382,6 +382,7 @@ $ echo "Ég kláraði verkefnið þrátt fyrir að ég var þreittur." | correct
          "end":6,
          "start_char":38,
          "end_char":41,
+         "original":"var",
          "code":"P_MOOD_ACK",
          "text":"Hér er réttara að nota viðtengingarhátt sagnarinnar 'vera', þ.e. 'væri'.",
          "detail":"Í viðurkenningarsetningum á borð við 'Z' í dæminu 'X gerði Y þrátt fyrir að Z' á sögnin að vera í viðtengingarhætti fremur en framsöguhætti.",
@@ -392,6 +393,7 @@ $ echo "Ég kláraði verkefnið þrátt fyrir að ég var þreittur." | correct
          "end":7,
          "start_char":42,
          "end_char":50,
+         "original":"þreittur",
          "code":"EI4EY",
          "text":"Stafsetningarvilla: 'þreittur' -> 'þreyttur'",
          "detail":"Rita ætti 'ey' í stað 'ei' í 'þreittur', svo: 'þreyttur'.",
@@ -404,11 +406,14 @@ $ echo "Ég kláraði verkefnið þrátt fyrir að ég var þreittur." | correct
 The output has been formatted for legibility - each input sentence is actually
 represented by a JSON object in a single line of text, terminated by newline.
 
-In each token, `x` is the corrected text, `o` the original text with the
-whitespace in front of it, and `i` the index in the input where `o` starts.
+In each token, `x` is the text with the token-level corrections applied
+(*þreyttur*) but not the suggestions of the annotations (*var*, not *væri*),
+`o` the original text with the whitespace in front of it, and `i` the index
+in the input where `o` starts.
 In each annotation, `start` and `end` are the indices of the first and last
-tokens that it applies to, and `start_char` and `end_char` the indices in the
-input of the first and last characters of those tokens' original text.
+tokens that it applies to, `start_char` and `end_char` the indices in the
+input of the first and last characters of those tokens' original text, and
+`original` that text without the whitespace in front of it.
 
 The `corrected` field has the sentence with the token-level corrections and
 the suggestions of the annotations applied (in this case *þreittur* `->`

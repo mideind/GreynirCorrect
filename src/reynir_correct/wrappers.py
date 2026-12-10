@@ -58,12 +58,13 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union, 
 from typing_extensions import TypedDict
 
 import argparse
+import copy
 import json
 import logging
 from dataclasses import dataclass
 from functools import partial
 
-from tokenizer import TOK, calculate_indexes, detokenize, normalized_text_from_tokens, text_from_tokens
+from tokenizer import TOK, Tok, detokenize, normalized_text_from_tokens, text_from_tokens
 from tokenizer.definitions import AmountTuple, NumberTuple
 
 from .errtokenizer import CorrectionPipeline, CorrectToken, Error, load_config
@@ -95,6 +96,8 @@ class AnnDict(TypedDict):
     end: int
     start_char: int
     end_char: int
+    # The original text of the tokens that the annotation applies to
+    original: str
     code: str
     text: str
     detail: Optional[str]
@@ -116,6 +119,13 @@ WriteFile = argparse.FileType("w", encoding="utf-8")
 
 # Configure our JSON dump function
 json_dumps = partial(json.dumps, ensure_ascii=False, separators=(",", ":"))
+
+
+def original_text(t: Tok) -> str:
+    """Return the text that a token stands for in the original text. A token
+    that a correction added ('hverju' in 'afhverju' -> 'af hverju') stands for
+    none of it; a token without origin tracking stands for its own text"""
+    return t.txt if t.original is None else t.original
 
 
 def quote(s: str) -> str:
@@ -196,7 +206,7 @@ class CorrectedSentence:
 
     def original_str(self) -> str:
         """Return the original text of the sentence"""
-        return "".join(t.original or t.txt for t in self.tokens)
+        return "".join(original_text(t) for t in self.tokens)
 
     def corrected_str(self, apply_annotations: bool = False) -> str:
         """Return the corrected text of the sentence, with annotation suggestions applied if requested"""
@@ -293,7 +303,7 @@ class GreynirCorrectAPI:
         """Classify a sentence as probably correct or not."""
         if self.sentence_prefilter is None:
             raise ValueError("Sentence classifier not initialized - did you forget to set sentence_prefilter=True?")
-        original_sentence = "".join(t.original or t.txt for t in corrected_tokens)
+        original_sentence = "".join(original_text(t) for t in corrected_tokens)
         return self.sentence_prefilter.classify(original_sentence)
 
     def _correct_grammar(self, corrected_tokens: Iterable[CorrectToken]) -> CheckResult:
@@ -484,15 +494,19 @@ def fully_correct_sentence(tokens: List[CorrectToken], annotations: List[Annotat
     """Fully correct a sentence by applying the annotations to the tokens and return the text"""
     # Sort in ascending order by token start index, and then by end index
     # (more narrow/specific annotations before broader ones)
-    annotations.sort(key=lambda ann: (ann.start, ann.end), reverse=True)
+    annotations = sorted(annotations, key=lambda ann: (ann.start, ann.end), reverse=True)
 
-    # Generate a sentence with all corrections applied
+    # Generate a sentence with all corrections applied. The caller's tokens
+    # and annotations are left as they are: a token that gets a suggestion
+    # is replaced in the list by a copy
     full_correction_toks = tokens[:]
     for ann in annotations:
         if ann.suggest is None:
             # Nothing to correct with, nothing we can do
             continue
-        full_correction_toks[ann.start].txt = ann.suggest
+        tok = copy.copy(full_correction_toks[ann.start])
+        tok.txt = ann.suggest
+        full_correction_toks[ann.start] = tok
         if ann.end > ann.start:
             # Annotation spans many tokens
             # "Okkur börnunum langar í fisk"
@@ -550,8 +564,11 @@ def format_json(results: CorrectionResult) -> str:
     offset = 0
     for result in results.sentences:
         # Calculate the character offsets of the tokens in the original text
-        # This returns [0, ... , len(x)]
-        char_indexes, _ = calculate_indexes(result.tokens, last_is_end=True)
+        # This returns [0, ... , len(x)]. A token that was added is at the
+        # offset of the token after it
+        char_indexes = [0]
+        for tok in result.tokens:
+            char_indexes.append(char_indexes[-1] + len(original_text(tok)))
 
         # Convert the annotations to a standard format before encoding in JSON
         formatted_annotations: List[AnnDict] = [
@@ -565,6 +582,8 @@ def format_json(results: CorrectionResult) -> str:
                 # Character offset of the end of the annotation in the original text
                 # (inclusive, i.e. the offset of the last character)
                 end_char=char_indexes[ann.end + 1] - 1 + offset,
+                # The text that the suggestion replaces, without the whitespace in front of it
+                original="".join(original_text(t) for t in result.tokens[ann.start : ann.end + 1]).strip(),
                 code=ann.code,
                 text=ann.text,
                 detail=ann.detail or "",

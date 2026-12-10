@@ -2085,6 +2085,17 @@ def initialize_cats(catfile: str) -> None:
                 SUPERCATEGORIES[s0][s1].append(s2)
 
 
+def init_worker(quiet: bool, exclude: bool, single: str, analysis: bool) -> None:
+    """Set the option flags in a child process of the pool. A child process
+    only has the values that the main program set if it was forked from it,
+    which is not the default from Python 3.14 on (nor on macOS and Windows)"""
+    global QUIET, EXCLUDE, SINGLE, ANALYSIS
+    QUIET = quiet  # type: ignore[reportConstantRedefinition]
+    EXCLUDE = exclude  # type: ignore[reportConstantRedefinition]
+    SINGLE = single  # type: ignore[reportConstantRedefinition]
+    ANALYSIS = analysis  # type: ignore[reportConstantRedefinition]
+
+
 def main() -> None:
     """Main program"""
     # Parse the command line arguments
@@ -2156,7 +2167,9 @@ def main() -> None:
                 break
 
     # Use a multiprocessing pool to process the articles
-    with multiprocessing.Pool(processes=args.cores) as pool:
+    with multiprocessing.Pool(
+        processes=args.cores, initializer=init_worker, initargs=(QUIET, EXCLUDE, SINGLE, ANALYSIS)
+    ) as pool:
         # Iterate through the TEI XML files in turn and call the process()
         # function on each file, in a child process within the pool
         for result in pool.imap_unordered(process, gen_files()):

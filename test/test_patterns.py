@@ -146,7 +146,7 @@ def test_verb_af(api):
     check_sentence(api, s, [(4, 4, "P_WRONG_PREP_AF")])
 
     s = "Jón varð vitni af þessu."
-    check_sentence(api, s, [(1, 3, "P_afað"), (3, 3, "S005")])
+    check_sentence(api, s, [(1, 3, "P_afað")])
 
     s = "Hún er ólétt af sínu þriðja barni."
     check_sentence(api, s, [(3, 3, "P_WRONG_PREP_AF")])
@@ -203,11 +203,11 @@ def test_verb_að(api):
     s = "Ég vildi vera hluti að heildinni að mestu leyti."
     check_sentence(api, s, [(4, 4, "P_WRONG_PREP_AÐ")])
     s = "Þar að leiðandi virkar þetta."
-    check_sentence(api, s, [(0, 2, "P_aðaf"), (1, 1, "S005")])
+    check_sentence(api, s, [(0, 2, "P_aðaf")])
     s = "Þar að leiðandi virkar þetta að mestu leyti."
-    check_sentence(api, s, [(0, 2, "P_aðaf"), (1, 1, "S005")])
+    check_sentence(api, s, [(0, 2, "P_aðaf")])
     s = "Þetta virkar þar að leiðandi."
-    check_sentence(api, s, [(2, 4, "P_aðaf"), (3, 3, "S005")])
+    check_sentence(api, s, [(2, 4, "P_aðaf")])
     s = "Ég hef ekki áhyggjur að honum."
     # check_sentence(rc, s, [(2, 5, "P_WRONG_PREP_AÐ")])
     s = "Ég hef áhyggjur að því að honum líði illa."
@@ -466,3 +466,50 @@ def test_dir_loc(api):
     check_sentence(api, s, [])
     s = "Ég ólst upp í Breiðholtinu."
     check_sentence(api, s, [])
+
+
+def test_missing_word(api, monkeypatch):
+    # 'upp á eigin spýtur': the phrase without 'upp' gets a warning
+    # that suggests the phrase with the word
+    sent = api.correct("Hún gerði þetta á eigin spýtur.").sentences[0]
+    ann = [a for a in sent.annotations if a.code == "P_MISSING_WORD/w"]
+    assert len(ann) == 1
+    assert (ann[0].start, ann[0].end) == (3, 5)
+    assert ann[0].original == "á eigin spýtur"
+    assert ann[0].suggest == "upp á eigin spýtur"
+    # The text itself is left as it is
+    assert sent.corrected_str() == "Hún gerði þetta á eigin spýtur."
+
+    def missing(s):
+        sent = api.correct(s).sentences[0]
+        assert sent.parsed
+        return [(a.start, a.end, a.suggest) for a in sent.annotations if a.code == "P_MISSING_WORD/w"]
+
+    assert missing("Nú ertu á eigin spýtur.") == [(2, 4, "upp á eigin spýtur")]
+    assert missing("Hún vann þetta á sínar eigin spýtur.") == [(3, 6, "upp á sínar eigin spýtur")]
+    # At the start of a sentence, the word takes the capital letter
+    assert missing("Á eigin spýtur komst hann heim.") == [(0, 2, "Upp á eigin spýtur")]
+    # Another 'upp' in the sentence does not count
+    assert missing("Þau fóru upp á fjallið á eigin spýtur.") == [(5, 7, "upp á eigin spýtur")]
+    # No warning where the word is there...
+    assert missing("Hún gerði þetta upp á eigin spýtur.") == []
+    assert missing("Upp á eigin spýtur komst hann heim.") == []
+    # ...or in other phrases
+    assert missing("Hún komst áfram á eigin verðleikum.") == []
+    assert missing("Hann stóð á eigin spýtu.") == []
+
+    # The handler is driven by a table: an entry with a word that goes
+    # inside the phrase (made up for this test)
+    from reynir_correct import pattern
+
+    entry = pattern.MissingWord(
+        trigger="verðleikur",
+        pattern="PP > { P > { \"á\" } NP > { 'eigin' 'verðleikur' } }",
+        word="sínum",
+        detail="",
+        before="'eigin'",
+    )
+    monkeypatch.setattr(pattern, "MISSING_WORDS", pattern.MISSING_WORDS + [entry])
+    assert missing("Hún komst áfram á eigin verðleikum.") == [(3, 5, "á sínum eigin verðleikum")]
+    assert missing("Hún komst áfram á sínum eigin verðleikum.") == []
+    assert missing("Nú ertu á eigin spýtur.") == [(2, 4, "upp á eigin spýtur")]
