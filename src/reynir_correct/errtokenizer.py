@@ -208,6 +208,9 @@ NEUTRAL_RITMYNDIR_CODES = frozenset(
 
 STOP_WORDS = frozenset(("in", "the", "for", "at"))
 
+# The mark in BÍN of an imperative with the pronoun attached ('bittu', 'komdu')
+CLITIC_IMPERATIVE = "BH-ET"
+
 # Accented letters and the letters that are typed for them without the accent
 WITHOUT_ACCENTS = str.maketrans("áéíóúý", "aeiouy")
 
@@ -533,6 +536,14 @@ class CorrectToken(Tok):
         """Return False if this token's error depends on context and
         should not be reported when the sentence is not parsed"""
         return getattr(self._err, "keep_if_undecided", None) is not False
+
+    def is_imperative_with_suggestion(self) -> bool:
+        """Return True if this token is an imperative with the pronoun
+        attached ('þagnaðu') that has a spelling suggestion"""
+        if not isinstance(self._err, SpellingSuggestion):
+            return False
+        txt = self.txt.lower()
+        return any(CLITIC_IMPERATIVE in m.beyging and m.ordmynd.lower() == txt for m in self.meanings)
 
     def suggestion_does_not_match(self, terminal: VariantHandler, token: BIN_Token) -> bool:
         """Return True if this token has an associated spelling
@@ -1056,6 +1067,16 @@ class SpellingSuggestion(Error):
         grammatically within the parsed sentence and should
         therefore be discarded"""
         assert self.suggest is not None
+        if terminal.has_variant("bh") and any(
+            CLITIC_IMPERATIVE in m.beyging and m.ordmynd.lower() == token.lower and terminal.matches_token(token, m)
+            for m in cast(Iterable[BIN_Tuple], token.t2)
+        ):
+            # The word is an imperative ('bittu') where the parse has one.
+            # The suggestion is there because the word is rare, which
+            # imperatives are in the texts behind the language model:
+            # it is not a sign of a misspelling, even if the suggestion
+            # is an imperative too ('bættu')
+            return True
         return discard_by_parse(terminal, token, self.suggest, self.suggestlist, self.keep_if_undecided)
 
 
@@ -1904,6 +1925,12 @@ def lookup_unknown_words(
             # ('sprytti' -> 'spretti'): which form is right is a question of
             # grammar, not of spelling, so the suggestion is only reported
             # if the parse supports it
+            keep = False
+        elif token.meanings and all(CLITIC_IMPERATIVE in mm.beyging for mm in token.meanings):
+            # The word is an imperative and nothing else ('bittu'). Imperatives
+            # are rare in the texts behind the language model, so that the
+            # word is rare says little: the suggestion is only reported if
+            # the parse has no imperative there ('Þeir bittu hana')
             keep = False
         token.set_error(SpellingSuggestion("{0:03}".format(code), text, token.txt, corrected, keep_if_undecided=keep))
         # Add the meanings of the potential correction to the token

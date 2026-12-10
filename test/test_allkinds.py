@@ -35,7 +35,7 @@
 """
 from typing import Optional, Set
 
-from reynir_correct import GreynirCorrectAPI, detokenize
+from reynir_correct import GreynirCorrectAPI, check_single, detokenize
 
 from .utils import check_sentence, correct_grammar_format
 
@@ -513,6 +513,31 @@ def test_rare_word_errors(verbose=False):
     check_sentence(api, "Hann vonaði að grasið sprytti.", [])
     check_sentence(api, "Umfang truflananna liggur ekki fyrir.", [])
     check_sentence(api, "Haft var samband við björgunarmiðstöðin í Nuuk.", [(4, 4, "W001/w")])
+
+
+def test_imperatives_are_not_rare_words(verbose=False):
+    # Imperatives are rare in the texts behind the language model, so an
+    # imperative got a suggestion of a commoner one: 'Bittu' -> 'Bættu',
+    # 'Vendu' -> 'Sendu'
+    check_sentence(api, "Bittu hana fast.", [])
+    check_sentence(api, "Bintu hana fast.", [])
+    check_sentence(api, "Komdu og bittu hana.", [])
+    check_sentence(api, "Vendu þig á þetta.", [])
+    # An imperative without anything with it was taken to be another
+    # form of the verb, in a clause without a subject ('Þagnaði nú')
+    check_sentence(api, "Þagnaðu nú.", [])
+    check_sentence(api, "Farðu heim og þagnaðu.", [])
+    # Where the parse has no imperative, the suggestion is made
+    check_sentence(api, "Þeir bittu hana fast.", [(1, 1, "W001/w")])
+    check_sentence(api, "Hann þagnaðu nú.", [(1, 1, "W001/w")])
+    check_sentence(api, "Hann skoraðu mark.", [(1, 1, "W001/w")])
+    # Without a parse, there is no suggestion for a word that is an
+    # imperative and nothing else
+    sent = check_single("Í guðanna bænum bittu hana fast.")
+    assert sent is not None and sent.tree is None
+    assert [a.code for a in sent.annotations] == ["E001"]
+    # A word that is not in BÍN gets its suggestion as before
+    check_sentence(api, "Þetta er twang.", [(2, 2, "W001/w")])
 
 
 def test_wrong_abbreviations(verbose=False):
