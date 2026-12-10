@@ -70,6 +70,7 @@ from reynir.grammar import GrammarError
 from reynir.incparser import ICELANDIC_RATIO
 from reynir.reducer import Reducer
 from reynir.reynir import Job, ProgressFunc, DEFAULT_MAX_SENT_TOKENS
+from reynir.simpletree import SimpleTree
 from tokenizer import Abbreviations, Tok
 
 from .settings import Settings
@@ -172,6 +173,31 @@ class ErrorDetectingGrammar(BIN_Grammar):
             raise GrammarError("Unable to open or read grammar file", fname, 0)
         lines.extend(self._fallback_lines(lines))
         self.read_from_generator(fname, iter(lines), verbose, binary_fname)
+
+
+def has_subject(tree: SimpleTree, ix: int) -> bool:
+    """Return True if the clause that the token with index ix is in
+    has a subject"""
+
+    def subject_in(node: SimpleTree) -> bool:
+        """Look for a subject in the clause, but not in clauses within it"""
+        for child in node.children:
+            if child.is_terminal:
+                continue
+            if child.tag == "NP-SUBJ":
+                return True
+            if not (child.tag or "").startswith("IP") and subject_in(child):
+                return True
+        return False
+
+    # Find the innermost clause (IP) that the token is in
+    clause: Optional[SimpleTree] = None
+    node: Optional[SimpleTree] = tree
+    while node is not None and not node.is_terminal:
+        if (node.tag or "").startswith("IP"):
+            clause = node
+        node = next((c for c in node.children if c.span[0] <= ix <= c.span[1]), None)
+    return clause is not None and subject_in(clause)
 
 
 class AnnotatedSentence(Sentence):
@@ -346,6 +372,19 @@ class GreynirCorrect(Greynir):
                     if t.suggestion_does_not_match(terminal, bin_token):
                         # If this token is annotated with a spelling suggestion,
                         # do not add it unless it works grammatically
+                        annotate = False
+                    elif (
+                        t.is_imperative_with_suggestion()
+                        and terminal.startswith("so")
+                        and any(terminal.has_variant(p) for p in ("p1", "p2", "p3"))
+                        and sent.tree is not None
+                        and not has_subject(sent.tree, ix)
+                    ):
+                        # The word is an imperative ('Þagnaðu nú') that the parse
+                        # has taken to be the suggestion, a verb in a clause without
+                        # a subject ('Þagnaði nú'). An imperative is the better
+                        # reading of that; with a subject, it is the suggestion
+                        # ('Hann þagnaðu nú')
                         annotate = False
                 elif not t.keep_without_parse():
                     # A correction of a valid word form that depends on

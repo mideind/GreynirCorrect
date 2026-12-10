@@ -489,3 +489,67 @@ if __name__ == "__main__":
     test_taboo_words(verbose=True)
     test_multiword_errors(verbose=True)
     test_complex(verbose=True)
+
+
+def test_compounds_are_not_replaced_by_other_words(verbose=False):
+    # A compound that is not in BÍN was replaced by a similar word that is
+    # in BÍN: 'áætlunarstjóri' by 'áætlunarstjórn' (issue #68). The text is
+    # now left as it is where the correction is another word...
+    for original in [
+        "Hann var að vinna sem áætlunarstjóri.",
+        "Þetta var skemmtilegur vítaleikur.",  # was 'vígaleikur'
+        "Hún keypti ný veiðiföt.",  # was 'veiðiför'
+        "Barnið keppti á hjólamóti.",  # was 'jólamóti'
+        "Þau sömdu um myntskipti.",  # was 'myndskipti'
+        "Hún stóð á kórpöllum.",  # was 'kóröllum'
+    ]:
+        s, g = check(original)
+        assert s == original
+        assert all(t.error_code != "S004" for t in g)
+    # ...and corrected where it mends the first part of the compound, with
+    # one letter or an accent...
+    s, g = check("Margir listarmenn komu á fundinn.")
+    assert "listamenn" in s
+    s, g = check("Hann talaði við borgarabúa.")
+    assert "borgarbúa" in s
+    s, g = check("Þetta var rætt við gerð fjarlaga.")
+    assert "fjárlaga" in s
+    # ...or with another linking letter...
+    s, g = check("Hann er landsliðaþjálfari Englendinga.")
+    assert "landsliðsþjálfari" in s
+    s, g = check("Þau fóru í pílagrímaför.")
+    assert "pílagrímsför" in s
+    # ...also where the linking letter is inside the last part that the
+    # compounder finds, which is the longest one ('innan-húsmuni')...
+    s, g = check("Hún keypti innanhúsmuni.")
+    assert "innanhússmuni" in s
+    s, g = check("Hann er þekktur popptónlistamaður.")
+    assert "popptónlistarmaður" in s
+    # ...or where the last part of the compound is a rarer word than the
+    # correction, as a misspelling is
+    s, g = check("Hann er fyrrverndi ráðherra.")
+    assert "fyrrverandi" in s
+    # A name is as common as it is with the capital letter: 'Vilhálmur' is
+    # read as the compound 'vil-hálmur', and 'vilhjálmur' is a rare word
+    s, g = check("Þetta sagði Vilhálmur Birgisson í morgun.")
+    assert "Vilhjálmur Birgisson" in s
+
+
+def test_imperatives_from_the_stem(verbose=False):
+    # 'binddu' is not in BÍN, and was corrected to 'biddu', of another
+    # verb (issue #68); the imperative of 'binda' is 'bittu'
+    s, g = check("Binddu hana fast.")
+    assert s == "Bittu hana fast."
+    assert g[1].error_code == "S002"
+    s, g = check("Komdu og binddu hana.")
+    assert "bittu" in s
+    s, g = check("Hrinddu honum ekki.")  # was 'Hringdu'
+    assert s == "Hrintu honum ekki."
+    s, g = check("Halddu áfram.")  # was 'Hladdu'
+    assert s == "Haltu áfram."
+    s, g = check("Standdu upp.")
+    assert s == "Stattu upp."
+    # The standard forms are left alone
+    for original in ["Haltu áfram.", "Stattu upp."]:
+        s, g = check(original)
+        assert s == original

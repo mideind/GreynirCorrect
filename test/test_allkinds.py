@@ -35,7 +35,7 @@
 """
 from typing import Optional, Set
 
-from reynir_correct import GreynirCorrectAPI, detokenize
+from reynir_correct import GreynirCorrectAPI, check_single, detokenize
 
 from .utils import check_sentence, correct_grammar_format
 
@@ -372,8 +372,10 @@ def test_context_dependent_spelling_errors(verbose=False):
     assert "allt hvað fætur" in s
     assert "toga að ástæðulausu" in s
     # TODO fæ villukóðana á fyrsta orðið í fasta frasanum en ætti að fá á villuorðið sjálft.
-    assert g[0].error_code == "P_yyii" or g[2].error_code == "S005"  # sína
-    assert g[6].error_code == "P_kvhv" or g[7].error_code == "S005"  # hvað
+    assert g[1].error_code == "P_yyii"
+    assert not g[2].error_code  # sína
+    assert g[6].error_code == "P_kvhv"
+    assert not g[7].error_code  # hvað
     assert g[10].error_code == "P_afað"  # að
 
     # Context dependent spelling errors - P_xxx
@@ -511,6 +513,31 @@ def test_rare_word_errors(verbose=False):
     check_sentence(api, "Hann vonaði að grasið sprytti.", [])
     check_sentence(api, "Umfang truflananna liggur ekki fyrir.", [])
     check_sentence(api, "Haft var samband við björgunarmiðstöðin í Nuuk.", [(4, 4, "W001/w")])
+
+
+def test_imperatives_are_not_rare_words(verbose=False):
+    # Imperatives are rare in the texts behind the language model, so an
+    # imperative got a suggestion of a commoner one: 'Bittu' -> 'Bættu',
+    # 'Vendu' -> 'Sendu'
+    check_sentence(api, "Bittu hana fast.", [])
+    check_sentence(api, "Bintu hana fast.", [])
+    check_sentence(api, "Komdu og bittu hana.", [])
+    check_sentence(api, "Vendu þig á þetta.", [])
+    # An imperative without anything with it was taken to be another
+    # form of the verb, in a clause without a subject ('Þagnaði nú')
+    check_sentence(api, "Þagnaðu nú.", [])
+    check_sentence(api, "Farðu heim og þagnaðu.", [])
+    # Where the parse has no imperative, the suggestion is made
+    check_sentence(api, "Þeir bittu hana fast.", [(1, 1, "W001/w")])
+    check_sentence(api, "Hann þagnaðu nú.", [(1, 1, "W001/w")])
+    check_sentence(api, "Hann skoraðu mark.", [(1, 1, "W001/w")])
+    # Without a parse, there is no suggestion for a word that is an
+    # imperative and nothing else
+    sent = check_single("Í guðanna bænum bittu hana fast.")
+    assert sent is not None and sent.tree is None
+    assert [a.code for a in sent.annotations] == ["E001"]
+    # A word that is not in BÍN gets its suggestion as before
+    check_sentence(api, "Þetta er twang.", [(2, 2, "W001/w")])
 
 
 def test_wrong_abbreviations(verbose=False):
@@ -1256,15 +1283,79 @@ def test_correct_sentences_are_parsed(verbose=False):
         check_sentence(api, s, [])
 
 
+def test_corrections_that_change_the_number_of_words(verbose=False):
+    """A corrected phrase has one annotation, and where the correction adds or
+    removes a word, the original text is still what the tokens add up to"""
+    import json
+
+    from reynir_correct.wrappers import check_errors
+
+    for original, phrase, corrected, annotations in [
+        # A word is added
+        ("Hann bjó þar um margra árabil.", "margra árabil", "margra ára bil", [(4, 6, "P_wrong_word")]),
+        ("Afhverju fór hann ekki heim?", "Afhverju", "Af hverju", [(0, 1, "C002")]),
+        # A word is removed
+        ("Þau komu öll sömul í gær.", "öll sömul", "öllsömul", [(2, 2, "P_wrong_word")]),
+        (
+            "Þeir komu hvaðanæva að af landinu.",
+            "hvaðanæva að af landinu",
+            "hvaðanæva af landinu",
+            [(2, 4, "P_redundant_word")],
+        ),
+        # A word is changed that is not the first word of the phrase
+        ("Hún söng af hjartans list.", "af hjartans list", "af hjartans lyst", [(2, 4, "P_iy")]),
+    ]:
+        check_sentence(api, original, annotations)
+        sent = api.correct(original).sentences[0]
+        assert sent.original_str() == original
+        # The JSON output has character offsets into the original text
+        result = json.loads(check_errors(input=[original], format="json", annotations=True, all_errors=True))
+        assert result["original"] == original
+        assert corrected in result["corrected"]
+        assert "".join(t["o"] for t in result["tokens"]) == original
+        assert [t["i"] for t in result["tokens"]] == sorted(t["i"] for t in result["tokens"])
+        a = result["annotations"][0]
+        assert (a["start"], a["end"], a["code"]) == annotations[0]
+        first, last = result["tokens"][a["start"]], result["tokens"][a["end"]]
+        assert a["start_char"] == first["i"]
+        assert a["end_char"] == last["i"] + len(last["o"]) - 1
+        # The annotation has the text that it replaces, and the tokens their own text
+        assert a["original"] == phrase
+        assert a["suggest"] == corrected
+        assert original[a["start_char"] : a["end_char"] + 1].strip() == phrase
+        assert " ".join(t["x"] for t in result["tokens"][a["start"] : a["end"] + 1]) == corrected
+
+
+def test_applying_annotations_leaves_the_sentence_as_it_is(verbose=False):
+    """corrected_str(apply_annotations=True) wrote the suggestions into the tokens
+    of the sentence, and turned the list of annotations around"""
+    sent = api.correct("Páli, vini mínum, langaði að horfa á sjónvarpið.").sentences[0]
+    tokens = [t.txt for t in sent.tokens]
+    assert sent.annotations is not None
+    annotations = [(a.start, a.end, a.code) for a in sent.annotations]
+    assert annotations == [(0, 4, "P_WRONG_CASE_þgf_þf")]
+    assert sent.corrected_str() == "Páli, vini mínum, langaði að horfa á sjónvarpið."
+    for _ in range(2):
+        assert sent.corrected_str(apply_annotations=True) == "Pál, vin minn, langaði að horfa á sjónvarpið."
+        assert [t.txt for t in sent.tokens] == tokens
+        assert [(a.start, a.end, a.code) for a in sent.annotations] == annotations
+        assert sent.corrected_str() == "Páli, vini mínum, langaði að horfa á sjónvarpið."
+    # The order of the annotations is kept where there are more than one
+    sent = api.correct("Ég kláraði verkefnið þrátt fyrir að ég var þreittur.").sentences[0]
+    assert sent.annotations is not None
+    annotations = [(a.start, a.end, a.code) for a in sent.annotations]
+    assert len(annotations) == 2
+    assert sent.corrected_str(apply_annotations=True) == "Ég kláraði verkefnið þrátt fyrir að ég væri þreyttur."
+    assert [(a.start, a.end, a.code) for a in sent.annotations] == annotations
+
+
 def test_phrasing(verbose=False):
     s = "Ég vill ekki gera mál úr þessu."
-    # TODO þetta virkar, en skoða lengdina.
-    check_sentence(
-        api, s, [(0, 1, "P_wrong_person"), (1, 1, "S005")]
-    )  # TODO breyta aftur í 0, 1, P_wrong_person ef ætlunin er að merkja aðeins eina villu.
+    # The phrase is annotated; the word that is changed within it is not annotated as well
+    check_sentence(api, s, [(0, 1, "P_wrong_person")])
     s = "Konur vilja í auknu mæli koma að sjúkraflutningum."
     # TODO á kannski að greina þetta öðruvísi? Fastur frasi? Skoða líka lengdina.
-    check_sentence(api, s, [(2, 4, "P_wrong_gender"), (3, 3, "S005")])
+    check_sentence(api, s, [(2, 4, "P_wrong_gender")])
     s = "Ég veit ekki hvort að ég komi í kvöld."
     check_sentence(api, s, [(4, 4, "P_NT_Að/w")])
     s = "Meðan veislunni stendur verður frítt áfengi í boði."

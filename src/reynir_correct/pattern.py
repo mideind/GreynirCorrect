@@ -39,7 +39,7 @@
 
 """
 
-from typing import Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple, Union, cast
+from typing import Callable, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple, Union, cast
 
 import json
 import os
@@ -61,6 +61,38 @@ AnnotationFunction = Callable[[SimpleTree], None]
 PatternTuple = Tuple[Union[str, Set[str], FrozenSet[str]], str, AnnotationFunction, Optional[ContextDict]]
 
 BIN = Bin()
+
+
+class MissingWord(NamedTuple):
+    """A phrase that is usually written with a word which the writer may
+    have left out. The phrase is matched in the parse tree and gets a
+    warning (P_MISSING_WORD/w) that suggests the phrase with the word added,
+    unless the word is already there, at the place where it goes"""
+
+    # A lemma that is in the sentence wherever the phrase is; the pattern is
+    # tried in those sentences only
+    trigger: str
+    # The pattern of the phrase, without the word
+    pattern: str
+    # The word that may be missing
+    word: str
+    # The explanation that goes in the detail field of the annotation
+    detail: str
+    # A pattern for the part of the phrase that the word goes in front of
+    # ("'eigin'" for 'á [sínum] eigin ...'). The word goes in front of the
+    # phrase if this is left out
+    before: str = ""
+
+
+# To have the checker suggest a missing word in one more phrase, add it here
+MISSING_WORDS: List[MissingWord] = [
+    MissingWord(
+        trigger="spýta",
+        pattern="PP > { P > { \"á\" } NP > { 'eigin' \"spýtur\" } }",
+        word="upp",
+        detail="Orðasambandið er að jafnaði haft með atviksorðinu: 'upp á eigin spýtur'.",
+    ),
+]
 
 # Variants not needed for lookup
 SKIPVARS = frozenset(("op", "subj", "0", "1", "2"))
@@ -2391,6 +2423,37 @@ class PatternMatcher:
             )
         )
 
+    def missing_word(self, entry: MissingWord, match: SimpleTree) -> None:
+        """Suggest the word that is missing from a phrase in MISSING_WORDS"""
+        start, end = match.span
+        before = match.first_match(entry.before) if entry.before else match
+        if before is None:
+            return
+        # The index of the token that the word goes in front of
+        ix = before.span[0]
+        if any(self._tokens[i].txt.lower() == entry.word for i in (ix - 1, ix) if i >= 0):
+            # The word is there, in front of the phrase ('upp' as an adverb
+            # of the clause) or as the first word of it
+            return
+        word = entry.word
+        rest = self.span_text(ix, end)
+        if ix == start and rest[:1].isupper() and next(before.leaves).lemma[:1].islower():
+            # The phrase starts a sentence, and now the word does
+            word, rest = word.capitalize(), rest[0].lower() + rest[1:]
+        suggest = correct_spaces(" ".join(filter(None, (self.span_text(start, ix - 1), word, rest))))
+        self._ann.append(
+            Annotation(
+                start=start,
+                end=end,
+                code="P_MISSING_WORD",
+                text=f"Hér gæti vantað orðið '{entry.word}': '{suggest}'",
+                detail=entry.detail,
+                original=self.span_text(start, end),
+                suggest=suggest,
+                is_warning=True,
+            )
+        )
+
     def add_pattern(self, p: PatternTuple) -> None:
         """Validates and adds a pattern to the class global pattern list"""
         _, pattern, _, ctx = p
@@ -3700,6 +3763,10 @@ class PatternMatcher:
                 self.ctx_subjsing,
             )
         )
+
+        # Phrases where a word may be missing
+        for entry in MISSING_WORDS:
+            self.add_pattern((entry.trigger, entry.pattern, partial(self.missing_word, entry), None))
 
     def run(self) -> None:
         """Apply the patterns to the sentence"""

@@ -208,6 +208,16 @@ NEUTRAL_RITMYNDIR_CODES = frozenset(
 
 STOP_WORDS = frozenset(("in", "the", "for", "at"))
 
+# The mark in BÍN of an imperative with the pronoun attached ('bittu', 'komdu')
+CLITIC_IMPERATIVE = "BH-ET"
+
+# Accented letters and the letters that are typed for them without the accent
+WITHOUT_ACCENTS = str.maketrans("áéíóúý", "aeiouy")
+
+# Letters that the first part of a compound word may end in, as a linking
+# letter or a genitive ending ('land-s-lið', 'pílagrím-a-för', 'lista-r-maður')
+LINKING_LETTERS = frozenset("aiusr")
+
 # A word form in Ritmyndir that is also a correct form of another word is
 # taken to be a misspelling, where the parse does not decide, if the
 # correction is this many times more frequent in the language model
@@ -526,6 +536,14 @@ class CorrectToken(Tok):
         """Return False if this token's error depends on context and
         should not be reported when the sentence is not parsed"""
         return getattr(self._err, "keep_if_undecided", None) is not False
+
+    def is_imperative_with_suggestion(self) -> bool:
+        """Return True if this token is an imperative with the pronoun
+        attached ('þagnaðu') that has a spelling suggestion"""
+        if not isinstance(self._err, SpellingSuggestion):
+            return False
+        txt = self.txt.lower()
+        return any(CLITIC_IMPERATIVE in m.beyging and m.ordmynd.lower() == txt for m in self.meanings)
 
     def suggestion_does_not_match(self, terminal: VariantHandler, token: BIN_Token) -> bool:
         """Return True if this token has an associated spelling
@@ -1049,6 +1067,16 @@ class SpellingSuggestion(Error):
         grammatically within the parsed sentence and should
         therefore be discarded"""
         assert self.suggest is not None
+        if terminal.has_variant("bh") and any(
+            CLITIC_IMPERATIVE in m.beyging and m.ordmynd.lower() == token.lower and terminal.matches_token(token, m)
+            for m in cast(Iterable[BIN_Tuple], token.t2)
+        ):
+            # The word is an imperative ('bittu') where the parse has one.
+            # The suggestion is there because the word is rare, which
+            # imperatives are in the texts behind the language model:
+            # it is not a sign of a misspelling, even if the suggestion
+            # is an imperative too ('bættu')
+            return True
         return discard_by_parse(terminal, token, self.suggest, self.suggestlist, self.keep_if_undecided)
 
 
@@ -1588,12 +1616,13 @@ class MultiwordErrorStream(MatchingStream):
                 replacement_word = replacement_word.capitalize()
             ct = token_ctor.Word(replacement_word, m)
             if i >= len_tq:
-                # Replacement phrase is longer than original phrase
+                # Replacement phrase is longer than original phrase:
+                # the tokens that are added have no original text
                 ct.original = ""
             elif i == len_replacement - 1 and len_tq > len_replacement:
-                # Original phrase is longer than replacement phrase:
-                # append the overflow to the last token in the replacement
-                ct.original = "".join(t.original or "" for t in tq[len_replacement:])
+                # Original phrase is longer than replacement phrase: the last
+                # token in the replacement gets its own original and the overflow
+                ct.original = "".join(t.original or "" for t in tq[i:])
             else:
                 # Copy original text from corresponding phrase token
                 ct.original = tq[i].original
@@ -1897,6 +1926,12 @@ def lookup_unknown_words(
             # grammar, not of spelling, so the suggestion is only reported
             # if the parse supports it
             keep = False
+        elif token.meanings and all(CLITIC_IMPERATIVE in mm.beyging for mm in token.meanings):
+            # The word is an imperative and nothing else ('bittu'). Imperatives
+            # are rare in the texts behind the language model, so that the
+            # word is rare says little: the suggestion is only reported if
+            # the parse has no imperative there ('Þeir bittu hana')
+            keep = False
         token.set_error(SpellingSuggestion("{0:03}".format(code), text, token.txt, corrected, keep_if_undecided=keep))
         # Add the meanings of the potential correction to the token
         token.add_corrected_meanings(m)
@@ -2011,6 +2046,52 @@ def lookup_unknown_words(
             urltxt = urltxt + ref + "."
         return urltxt
 
+    def small_mend(a: str, b: str) -> bool:
+        """Return True if the strings are the same but for accents
+        ('fjar', 'fjár'), or one of them is the other with one letter
+        added ('lista', 'listar'). The first letter does not count: there
+        the difference makes another word ('leik', 'eik')"""
+        if a.translate(WITHOUT_ACCENTS) == b.translate(WITHOUT_ACCENTS):
+            return True
+        if len(a) < len(b):
+            a, b = b, a
+        return len(a) == len(b) + 1 and any(a[:i] + a[i + 1 :] == b for i in range(1, len(a)))
+
+    def linking_letter_mend(a: str, b: str) -> bool:
+        """Return True if the strings differ only in a linking letter at
+        the end: one of them has it and the other not ('landslið',
+        'landsliðs'), or they have different ones ('pílagríma', 'pílagríms')"""
+        if len(a) < len(b):
+            a, b = b, a
+        if len(b) < 3 or a[-1] not in LINKING_LETTERS:
+            return False
+        if len(a) == len(b):
+            return a[:-1] == b[:-1] and a[-1] != b[-1] and b[-1] in LINKING_LETTERS
+        return a[:-1] == b
+
+    def mends_linking_letter(word: str, corrected: str, last_parts: Set[str]) -> bool:
+        """Return True if the correction of a compound word changes nothing
+        but the linking letter in front of its last part"""
+        # The number of letters that the two words have in common at the end
+        common = 0
+        while common < min(len(word), len(corrected)) and word[-1 - common] == corrected[-1 - common]:
+            common += 1
+        for size in range(common, 0, -1):
+            if not linking_letter_mend(word[:-size], corrected[:-size]):
+                continue
+            ending = word[-size:]
+            if ending in last_parts:
+                return True
+            if size >= 4:
+                # The last part that the compounder finds is the longest one
+                # ('innan-húsmuni'), so the linking letter may be within it
+                # ('innanhús-muni' -> 'innanhúss-muni'): any ending that is
+                # a word in BÍN will do, unless it is very short
+                _, em = db.lookup_g(ending, at_sentence_start=False)
+                if any("-" not in mm.ordmynd for mm in em):
+                    return True
+        return False
+
     def only_suggest(token: CorrectToken, m: Sequence[BIN_Tuple]) -> bool:
         """Return True if we don't have high confidence in the proposed
         correction, so it will be suggested instead of applied"""
@@ -2032,7 +2113,36 @@ def lookup_unknown_words(
             return True
         # The word is a compound word: only suggest the correction if it is compound
         # too (or if no meaning is found for it in BÍN, which is an unlikely case)
-        return (not m) or "-" in m[0].stofn
+        if (not m) or "-" in m[0].stofn:
+            return True
+        # The correction is a word in BÍN, and the compound may well be the word
+        # that was meant: 'áætlunarstjóri' is not a misspelling of 'áætlunarstjórn'.
+        # Apply the correction in three cases only, and otherwise suggest it
+        word = token.txt.lower().replace("-", "")
+        corrected = m[0].ordmynd.lower()
+        last_parts = {mm.ordmynd.rsplit("-", 1)[-1].lower() for mm in token.meanings if "-" in mm.ordmynd}
+        if mends_linking_letter(word, corrected, last_parts):
+            # The linking letter in front of the last part is all that is
+            # changed ('landsliðaþjálfari' -> 'landsliðsþjálfari')
+            return False
+        for last in last_parts:
+            if not word.endswith(last):
+                return True
+            if corrected.endswith(last):
+                # The last part of the compound is unchanged: the correction
+                # should mend the first part, by adding or removing one letter
+                # ('listarmenn' -> 'listamenn', 'borgarabúa' -> 'borgarbúa') or
+                # an accent ('fjarlaga' -> 'fjárlaga'), and not make another word
+                # of it ('vítaleikur' -> 'vígaleikur')
+                if not small_mend(word[: -len(last)], corrected[: -len(last)]):
+                    return True
+            elif corrector.freq(last) >= max(corrector.freq(corrected), corrector.freq(m[0].ordmynd)):
+                # The last part is changed, and it is not a rarer word than the
+                # correction, which it is where it is a misspelling
+                # ('fyrr-verndi' -> 'fyrrverandi', 'víð-fermt' -> 'víðfeðmt').
+                # A name is counted as it is written ('Vil-hálmur' -> 'Vilhjálmur')
+                return True
+        return False
 
     def is_rare(token: CorrectToken) -> bool:
         """Returns True if token is low in frequency or marked as rare in corpora"""
@@ -2734,16 +2844,24 @@ def late_fix_merges(
 ) -> Iterator[CorrectToken]:
     """Annotate tokens where error annotation has disappeared due to token
     merging and delete annotations for tokens in ignore wordlist"""
-    # TODO Double annotations for MW errors such as 'Ég vill' -> 'Ég vil'
-    # Where the error is placed by default on the first word instead of
-    # the word that changes (also could be many changes!)
+    # Number of tokens to come that are within the span of an error
+    # which suggests a replacement for the whole span
+    covered = 0
     for token in token_stream:
+        # A token within the span of a corrected phrase ('af hjartans list' ->
+        # 'af hjartans lyst') is accounted for by the annotation of the phrase
+        in_corrected_span = covered > 0
+        if in_corrected_span:
+            covered -= 1
+        elif isinstance(token, CorrectToken) and token.error_span > 1 and token.error_suggest:
+            covered = token.error_span - 1
         # Add annotations if token text has been changed, excluding soft hyphen deletion
         if (
             token.original
             and token.txt.strip() != unicode_replacement(token.original.strip())
             and isinstance(token, CorrectToken)  # type: ignore
             and not token.error
+            and not in_corrected_span
         ):
             if token.error_code in ignore_rules or "S005" in ignore_rules:
                 token.remove_error(token.original)

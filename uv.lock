@@ -1905,7 +1905,7 @@ wheels = [
 
 [[package]]
 name = "reynir-correct"
-version = "4.4.0"
+version = "4.5.0"
 source = { editable = "." }
 dependencies = [
     { name = "icegrams" },
