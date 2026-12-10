@@ -2136,10 +2136,11 @@ def lookup_unknown_words(
                 # of it ('vítaleikur' -> 'vígaleikur')
                 if not small_mend(word[: -len(last)], corrected[: -len(last)]):
                     return True
-            elif corrector.freq(last) >= corrector.freq(corrected):
+            elif corrector.freq(last) >= max(corrector.freq(corrected), corrector.freq(m[0].ordmynd)):
                 # The last part is changed, and it is not a rarer word than the
                 # correction, which it is where it is a misspelling
-                # ('fyrr-verndi' -> 'fyrrverandi', 'víð-fermt' -> 'víðfeðmt')
+                # ('fyrr-verndi' -> 'fyrrverandi', 'víð-fermt' -> 'víðfeðmt').
+                # A name is counted as it is written ('Vil-hálmur' -> 'Vilhjálmur')
                 return True
         return False
 

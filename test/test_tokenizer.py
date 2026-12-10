@@ -529,6 +529,10 @@ def test_compounds_are_not_replaced_by_other_words(verbose=False):
     # correction, as a misspelling is
     s, g = check("Hann er fyrrverndi ráðherra.")
     assert "fyrrverandi" in s
+    # A name is as common as it is with the capital letter: 'Vilhálmur' is
+    # read as the compound 'vil-hálmur', and 'vilhjálmur' is a rare word
+    s, g = check("Þetta sagði Vilhálmur Birgisson í morgun.")
+    assert "Vilhjálmur Birgisson" in s
 
 
 def test_imperatives_from_the_stem(verbose=False):
