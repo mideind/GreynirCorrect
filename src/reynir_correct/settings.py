@@ -332,6 +332,9 @@ class CapitalizationErrors:
         self.SET: Set[str] = set()
         # Reverse capitalization (íslendingur -> Íslendingur, Danskur -> danskur)
         self.SET_REV: Set[str] = set()
+        # The words that are right in lower case, i.e. those
+        # whose error version is capitalized (Danskur -> danskur)
+        self.SET_LOWER: Set[str] = set()
 
     def emulate_case(self, s: str, template: str) -> str:
         """Return the string s but emulating the case of the template
@@ -400,6 +403,8 @@ class CapitalizationErrors:
         # Add the word and its reverse case to the set of errors
         self.SET.add(word)
         self.SET_REV.add(word_rev)
+        if suffix[0].isupper():
+            self.SET_LOWER.add(word_rev)
 
 
 class OwForms:
@@ -638,6 +643,22 @@ class RitmyndirDetails:
 
     def add(self, code: str, details: DetailsTuple) -> None:
         self.DICT[code] = details
+
+
+# Entries of the Icelandic Error Corpus list of nonwords that are words, in
+# their own right or in other contexts than the one in the corpus: 'til
+# fundar' is not to be made into 'til fund', nor 'vegna áforma eigenda þess'
+# into 'eiganda'. The list is applied to a word wherever it stands, so that
+# these are left out of it.
+IEC_NONWORDS_THAT_ARE_WORDS = frozenset(
+    (
+        "allþekkt", "áratugsins", "dæmiði", "eigenda", "eð", "fleiru", "fleygð", "flúorljósi", "fundar",
+        "handrið", "hemi", "íraskar", "írösk", "klafs", "klárlegt", "lipurlegum", "lífeyrisgreiðslan",
+        "meistaratitlanna", "minkaskinn", "múslimalöndum", "múslimskir", "múslimskum", "náttúrlega", "neita",
+        "ógnanir", "ólympíuleikana", "post-rokk", "prófkjara", "samningu", "snýstu", "steinninn", "stemmt",
+        "vídeómyndum", "vírussýking", "þarlendis",
+    )
+)  # fmt: skip
 
 
 class IecNonwords:
@@ -1012,6 +1033,10 @@ class Settings:
             # raise ConfigError(
             #    "Multiple words not allowed before the comma in unique_errors section"
             # )
+        if word == corr or word in IEC_NONWORDS_THAT_ARE_WORDS:
+            # A word that is right in other contexts than the one where
+            # the corpus has it corrected
+            return
         self.iec_nonwords.add(word, corr_t)
 
     def _handle_icesquer(self, s: str) -> None:

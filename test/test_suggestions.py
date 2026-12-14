@@ -139,7 +139,7 @@ def test_vera_að_keeps_words(api: reynir_correct.GreynirCorrectAPI) -> None:
             "skil alls ekki",
             "Ég skil alls ekki þetta mál.",
         ),
-        ("Ég er ekki að tala við hann.", "er ekki að tala", "tala ekki", "Ég tala ekki við hann."),
+        ("Ég er ekki að trúa á hann.", "er ekki að trúa", "trúi ekki", "Ég trúi ekki á hann."),
         # ...as do an indefinite pronoun and a pronoun with a relative clause
         ("Ég er ekki að skilja neitt.", "er ekki að skilja", "skil ekki", "Ég skil ekki neitt."),
         (
@@ -157,18 +157,23 @@ def test_vera_að_keeps_words(api: reynir_correct.GreynirCorrectAPI) -> None:
             "Þið standið ykkur ekki vel.",
         ),
         (
-            "Ég er ekki að gefa honum það.",
-            "er ekki að gefa honum það",
-            "gef honum það ekki",
-            "Ég gef honum það ekki.",
+            "Ég er ekki að skulda honum það.",
+            "er ekki að skulda honum það",
+            "skulda honum það ekki",
+            "Ég skulda honum það ekki.",
         ),
-        ("Ég er ekki að gefa honum bókina.", "er ekki að gefa honum", "gef honum ekki", "Ég gef honum ekki bókina."),
+        (
+            "Ég er ekki að skulda honum bókina.",
+            "er ekki að skulda honum",
+            "skulda honum ekki",
+            "Ég skulda honum ekki bókina.",
+        ),
         # ...also a pronoun that stands for a clause, with a particle of the verb in between
         (
-            "Ég er ekki að halda því fram að hann komi.",
-            "er ekki að halda því",
-            "held því ekki",
-            "Ég held því ekki fram að hann komi.",
+            "Ég er ekki að sjá það fyrir að hann komi.",
+            "er ekki að sjá það",
+            "sé það ekki",
+            "Ég sé það ekki fyrir að hann komi.",
         ),
         # Without an adverb, nothing moves, and the span ends at the verb
         ("Ég er að skilja þetta.", "er að skilja", "skil", "Ég skil þetta."),

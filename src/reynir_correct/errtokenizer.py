@@ -218,6 +218,32 @@ WITHOUT_ACCENTS = str.maketrans("áéíóúý", "aeiouy")
 # letter or a genitive ending ('land-s-lið', 'pílagrím-a-för', 'lista-r-maður')
 LINKING_LETTERS = frozenset("aiusr")
 
+# Icelandic letters and what is written for them in names from other languages
+# ('Jon' for 'Jón', 'Vidar' for 'Viðar', 'Paris' for 'París')
+FOREIGN_SPELLING = str.maketrans(
+    {"á": "a", "é": "e", "í": "i", "ó": "o", "ú": "u", "ý": "y", "ö": "o", "ð": "d", "þ": "th", "æ": "ae"}
+)
+
+# A capitalised word that is not in BÍN is more often a name than a misspelling
+# ('Keir', 'Morgan', 'Sarr'). It is corrected if the correction is this many
+# times as frequent in the language model as the word itself, written as it is:
+# the model has the common misspellings too, but far more rarely than the
+# words they stand for ('Jónson' once for every 3,500 of 'Jónsson', while
+# 'Keir' occurs once for every 50 of 'Geir')
+NAME_CORRECTION_MIN_RATIO = 1000
+# ...or if the word is this long: a name of that length is seldom one letter
+# away from another word by chance ('Banndaríkjanna', 'Seltjarnaness'), unless
+# it is the same name without the Icelandic letters ('Magnusson')
+NAME_CORRECTION_SURE_LENGTH = 9
+# A word in lower case, which is a compound of known words and also the name
+# of a company or the like, is taken for the name if the name is this many
+# times as frequent in the language model ('sjálfstæðisflokksins')
+NAME_CAPITALIZATION_MIN_RATIO = 10
+# A word that the model has never seen and that lacks nothing but an accent
+# ('Inuítar') is corrected if it is this long; shorter ones are found in
+# other languages ('Urda')
+NAME_ACCENT_MIN_LENGTH = 6
+
 # A word form in Ritmyndir that is also a correct form of another word is
 # taken to be a misspelling, where the parse does not decide, if the
 # correction is this many times more frequent in the language model
@@ -275,6 +301,36 @@ def emulate_case(s: str, *, template: str) -> str:
         # The first letter of the template word is uppercase
         return s.capitalize()
     return s
+
+
+def has_inner_capital(word: str) -> bool:
+    """Return True if a capital letter follows a letter in lower case, an
+    apostrophe or a hyphen within the word ('McSweeney', 'easyJet', 'd’Or'),
+    which is how names and codes are written. (Not so in 'HAnn', where the
+    shift key was held down for too long.)"""
+    return any(b.isupper() and (a.islower() or a in "'’-") for a, b in zip(word, word[1:]))
+
+
+def split_at_capital(word: str) -> Optional[Tuple[str, str]]:
+    """If the word is made of letters only and has one capital letter,
+    with letters in lower case before it and after it, return its
+    two parts ('segirGunnar' -> 'segir', 'Gunnar'). The parts are at least two
+    and three letters long, which leaves out 'iPod' and 'mmHg'."""
+    if not word.isalpha():
+        return None
+    capitals = [i for i, ch in enumerate(word) if i > 0 and ch.isupper()]
+    if len(capitals) != 1:
+        return None
+    i = capitals[0]
+    prefix, suffix = word[:i], word[i:]
+    if len(prefix) < 2 or len(suffix) < 3 or not prefix.islower() or not suffix[1:].islower():
+        # (A capital at the start as well is the mark of a name: 'SmartLess')
+        return None
+    return prefix, suffix
+
+
+# Quotation marks that may open direct speech
+OPENING_QUOTES = frozenset(("„", "“", '"', "«", "»", "‚", "'"))
 
 
 def is_cap(word: str) -> bool:
@@ -1262,6 +1318,10 @@ def parse_errors(
                             )
                         )
                     yield token
+                elif (is_cap(token.txt) and not at_sentence_start) or not db.lookup_g(token.txt, at_sentence_start)[1]:
+                    # A name ('Gout Gout', 'Here Comes Honey Boo Boo') or a word
+                    # that is not Icelandic ('cha cha cha'): not a slip of the hand
+                    yield token
                 elif "C001" not in ignore_rules:
                     # Step to next token
                     original = (token.original or "") + (next_token.original or "")
@@ -1718,6 +1778,36 @@ def fix_compound_words(
             # Don't modify at_sentence_start in this case
             continue
 
+        if token.kind == TOK.WORD and not token.has_meanings and "C002" not in ignore_rules:
+            # Two words that have run together, the latter with a capital
+            # ('segirGunnar' for 'segir Gunnar'): a space is missing
+            parts = split_at_capital(token.txt)
+            if parts is not None:
+                prefix, suffix = parts
+                _, m1 = db.lookup_g(prefix, at_sentence_start)
+                _, m2 = db.lookup_g(suffix, at_sentence_start=False)
+                if not m2:
+                    # ('ferlinumHefur', where a sentence was to begin)
+                    _, m2 = db.lookup_g(suffix.lower(), at_sentence_start=False)
+                if any("-" not in m.stofn for m in m1) and any("-" not in m.stofn for m in m2):
+                    t1 = token_ctor.Word(prefix, m1, token=token)
+                    t1.set_error(
+                        CompoundError(
+                            "002",
+                            "Orðinu '{0}' var skipt upp".format(token.txt),
+                            original=token.txt,
+                            suggest="{} {}".format(prefix, suffix),
+                            span=2,
+                        )
+                    )
+                    t1.original = token.original
+                    yield t1
+                    token = token_ctor.Word(suffix, m2, token=token)
+                    token.original = ""
+                    yield token
+                    at_sentence_start = False
+                    continue
+
         if token.kind != TOK.WORD or not token.has_meanings or "-" not in token.meanings[0].stofn:
             # Not a compound word
             yield token
@@ -1978,6 +2068,16 @@ def lookup_unknown_words(
         if not corrected:
             # No correct value available
             return token
+        if is_foreign_spelling(token.txt, corrected) and (
+            prev_is_name
+            or is_unknown_name(next_token)
+            or (this_is_name and is_probably_name(token, corrected))
+        ):
+            # A name that is written without the accent of its Icelandic
+            # counterpart ('Jon Hamm', 'Paris Saint-Germain', 'Simon'), or
+            # such a word within a name ('Where I Belong', 'Puffin run').
+            # Other forms in Ritmyndir are known misspellings ('Reykavík')
+            return token
         _, m = db.lookup_g(corrected, at_sentence_start=at_sentence_start)
         if m:
             lemma = m[0].stofn
@@ -2149,6 +2249,47 @@ def lookup_unknown_words(
         # TODO Use information from BÍN as well
         return corrector.is_rare(token.txt)
 
+    def is_unknown_name(token: Optional[CorrectToken]) -> bool:
+        """Return True if the token is a capitalised word that BÍN does not have"""
+        return token is not None and token.kind == TOK.WORD and not token.val and token.txt[:1].isupper()
+
+    def is_foreign_spelling(word: str, corrected: str) -> bool:
+        """Return True if the word is the corrected one as it is written
+        in languages that do not have the Icelandic letters"""
+        return word.lower() == corrected.lower().translate(FOREIGN_SPELLING)
+
+    def is_probably_name(token: CorrectToken, corrected_txt: str) -> bool:
+        """Return True if the token, a capitalised word that BÍN does not have,
+        is more likely to be a name than a misspelling of corrected_txt"""
+        word = token.txt
+        if has_inner_capital(word):
+            # Capitals within the word ('KvF', 'McSweeney'): written with care
+            return True
+        is_known = corrector.is_known(word)
+        is_long = len(word) >= NAME_CORRECTION_SURE_LENGTH
+        if is_long and not is_known:
+            # A long word that the language model has never seen
+            # ('Hersöfðinginn Lucius Clay', 'Banndaríkjanna')
+            return False
+        if prev_is_name or is_unknown_name(next_token):
+            # A part of a name that BÍN does not have ('Keir Starmer',
+            # 'Helge Dahle'): not to be made into 'Geir' or 'Helgi'
+            return True
+        foreign_spelling = is_foreign_spelling(word, corrected_txt)
+        if is_long and not foreign_spelling:
+            # A common misspelling ('Seltjarnaness', 'Harðarsson')
+            return False
+        if not is_known and foreign_spelling and len(word) >= NAME_ACCENT_MIN_LENGTH:
+            # An unseen word that lacks nothing but an accent ('Inuítar')
+            return False
+        freq = corrector.freq(corrected_txt)
+        if at_sentence_start and not is_known:
+            # The first word of a sentence, which the language model has not
+            # seen with a capital: it may well be a misspelling of a word
+            # that seldom begins a sentence ('Spenging' -> 'Sprenging')
+            freq = max(freq, corrector.freq(corrected_txt.lower()))
+        return freq < NAME_CORRECTION_MIN_RATIO * corrector.freq(word)
+
     def is_valid_suggestion(token: CorrectToken, m: Sequence[BIN_Tuple], corrected_txt: str) -> bool:
         # TODO Consider limiting to words under 15 characters
         if Settings.DEBUG:
@@ -2156,6 +2297,9 @@ def lookup_unknown_words(
         # We have a candidate correction: take a closer look at it
         if corrected_txt == token.txt:
             # No need to 'correct' the word with itself
+            return False
+        if has_inner_capital(token.txt):
+            # A name or a code ('easyJet', 'fMRI', 'd’Or'), not a misspelling
             return False
         if len(corrected_txt) < 2:
             return False
@@ -2184,6 +2328,8 @@ def lookup_unknown_words(
             #  if the correction appears in title case in the data,
             # Most likely a (foreign) named entity - Sky News -> Ský News
             return False
+        elif is_unknown_name(token) and is_probably_name(token, corrected_txt):
+            return False
         # elif len(token.txt) == 1 and (
         #    corrected_txt
         #    != SINGLE_LETTER_CORRECTIONS.get((at_sentence_start, token.txt))
@@ -2192,7 +2338,18 @@ def lookup_unknown_words(
         #    return False
         return True
 
-    for token in token_stream:
+    # The token after the current one, and whether the one before it and the
+    # current one are unknown names (as they come from the stream: a token
+    # that gets a suggestion gets the meanings of the suggested word as well)
+    next_token: Optional[CorrectToken] = None
+    prev_is_name = this_is_name = False
+    stream = iter(token_stream)
+    lookahead = next(stream, None)
+
+    while lookahead is not None:
+        token = lookahead
+        lookahead = next_token = next(stream, None)
+        prev_is_name, this_is_name = this_is_name, is_unknown_name(token)
         if token.kind == TOK.S_BEGIN:
             yield token
             # A new sentence is starting
@@ -2231,7 +2388,8 @@ def lookup_unknown_words(
 
         # Wrong word forms in Ritmyndir, more information than
         # in UniqueErrors
-        if settings.ritmyndir.contains(token.txt):
+        # (not in acronyms: 'SKÍ' is not 'SKÝ', nor is 'PISA' 'PÍSA')
+        if settings.ritmyndir.contains(token.txt) and not (len(token.txt) > 1 and token.txt.isupper()):
             rtok = add_ritmyndir_error(token)
             at_sentence_start = False
             # Update the context with the replaced token
@@ -2446,8 +2604,9 @@ def lookup_unknown_words(
             # No annotation and not able to correct:
             # mark the token as an unknown word
             # (but only as a warning if it is an uppercase word or
-            # if we're within parentheses)
-            if token.txt[0].islower() and "U001" not in ignore_rules:
+            # if we're within parentheses). A word with a capital inside
+            # it is a name ('easyJet', 'iHerb'), as a capitalized one is.
+            if token.txt[0].islower() and not has_inner_capital(token.txt) and "U001" not in ignore_rules:
                 token.set_error(
                     UnknownWordError(
                         code="001",
@@ -2473,15 +2632,27 @@ def fix_capitalization(
     only_ci: bool,
     ignore_rules: FrozenSet[str],
     settings: Settings,
+    corrector: Corrector,
 ) -> Iterator[CorrectToken]:
     """Annotate tokens with errors if they are capitalized incorrectly"""
     stems = settings.capitalization_errors.SET_REV
     wrong_stems = settings.capitalization_errors.SET
+    lower_case_stems = settings.capitalization_errors.SET_LOWER
 
     # This variable must be defined before is_wrong() because
     # the function closes over it
     # The states are ("sentence_start", "after_ordinal", "in_sentence")
     state = "sentence_start"
+    # True if the last token was a colon. A capital letter is optional
+    # after a colon, unless direct speech follows (ritreglur, 1.2.1):
+    # 'Ég þarf að kaupa þrennt: mjólk, brauð og smjör.'
+    after_colon = False
+
+    def is_mostly_capitalized(capitalized: str, word: str) -> bool:
+        """Return True if the language model has seen the capitalized form
+        of the word far more often than the one in lower case"""
+        freq = corrector.freq(capitalized)
+        return corrector.is_known(capitalized) and freq >= NAME_CAPITALIZATION_MIN_RATIO * max(corrector.freq(word), 1)
 
     def is_wrong(token: CorrectToken) -> bool:
         """Return True if the token's text is wrongly capitalized"""
@@ -2501,7 +2672,7 @@ def fix_capitalization(
             rev_word = word.lower()
             lower = False
         elif word.islower():
-            if state == "sentence_start":
+            if state == "sentence_start" and not after_colon:
                 # A lower case word at the beginning of a sentence is definitely wrong
                 return True
             if len(word) >= 3 and word[1] == "-":
@@ -2527,7 +2698,16 @@ def fix_capitalization(
         # (fist) person name in this way; that would be too broad, and,
         # besides, the current person name logic in bintokenizer.py
         # would erase the error annotation on the token.
-        if lower and any("-" not in m.stofn and m.fl not in {"ism", "erm"} for m in rev_meanings):
+        tval = cast(Iterable[BIN_Tuple], token.val or [])
+        # Names of people are not considered
+        other_names = {"ism", "erm"}
+        if tval and not is_mostly_capitalized(rev_word, word):
+            # Neither are names of companies and the like, where the word in
+            # lower case is a compound of known words and is not much rarer
+            # than the name: 'viðskiptaþróun' is also the name of a company
+            # (but 'sjálfstæðisflokksins' is hardly ever seen in lower case)
+            other_names = {"ism", "erm", "fyr", "heö"}
+        if lower and any("-" not in m.stofn and m.fl not in other_names for m in rev_meanings):
             # We find reversed-case meanings in BÍN: do a further check
             if all(m.stofn.islower() != lower or "-" in m.stofn for m in cast(Iterable[BIN_Tuple], token.val)):
                 # If the word has no non-composite meanings
@@ -2536,7 +2716,10 @@ def fix_capitalization(
         # If we find any of the 'wrong' capitalizations in the error set,
         # this is definitely an error
         if any(emulate_case(m.stofn, template=word) in wrong_stems for m in rev_meanings):
-            return True
+            if not (lower and any(m.stofn in lower_case_stems for m in tval)):
+                return True
+            # 'Alþingismaður' is given as an error, and BÍN has that form
+            # as well as 'alþingismaður': the word in lower case is right
         # If we don't find any of the stems of the "corrected"
         # meanings in the corrected error set (SET_REV),
         # the word was correctly capitalized
@@ -2546,7 +2729,6 @@ def fix_capitalization(
         # case: the original word may exist in its
         # original case in a non-noun/adjective category,
         # such as "finni" and "finna" as a verb
-        tval = cast(Iterable[BIN_Tuple], token.val)
         if lower and any(m.ordfl not in {"kk", "kvk", "hk", "lo"} for m in tval):
             # Not definitely wrong
             return False
@@ -2664,9 +2846,14 @@ def fix_capitalization(
             # Punctuation is not enough to change the state, but
             # all other tokens do change it to in_sentence
             state = "in_sentence"
+            after_colon = False
         elif token.kind == TOK.PUNCTUATION and token.txt == ":":
             # Assume we're back at sentence start after a colon
             state = "sentence_start"
+            after_colon = True
+        elif after_colon and token.txt in OPENING_QUOTES:
+            # Direct speech after the colon: a sentence starts here
+            after_colon = False
 
 
 def late_fix_capitalization(
@@ -2870,7 +3057,7 @@ def late_fix_merges(
                     SpellingError(
                         "005",
                         "Rita á '{}' sem '{}'".format(token.original.strip(), token.txt).strip(),
-                        original=token.original,
+                        original=token.original.strip(),
                         suggest=token.txt,
                     ),
                 )
@@ -2882,27 +3069,25 @@ def late_fix_merges(
             and " " not in token.error_suggest
             and token.original
         ):
-            # Error was added to the token before merging with another (fimm milljónir *kóna*)
-            # Capitalization errors are handled elsewhere, most likely spelling errors here
-            # Determine which word(s) in the string the error represents
-            suggest: List[str] = []
-            original: List[str] = []
-            for word in token.txt.split(" "):
-                if word == token.error_original:
-                    suggest.append(token.error_suggest)
-                    original.append(token.error_original)
-                else:
-                    suggest.append(word)
-                    original.append(word)
-            if token.error_code in ignore_rules or "S005" in ignore_rules:
-                token.remove_error(" ".join(original))
+            # An error was added to a word before it was merged with others
+            # into this token ('gospel- og popppsöngkona')
+            if token.txt.strip() == unicode_replacement(token.original.strip()):
+                # The word was not changed, so this is a suggestion or a warning
+                # about it ('þrúgu- og víniðnaðinum': 'þrúgu' -> 'hrúgu'?;
+                # 'hægra megin á': 'megin á' -> 'meginá'?). It was not certain
+                # to begin with, the parse can no longer confirm it, and it
+                # cannot be shown as a correction of the whole token
+                token.remove_error(token.txt)
+            elif token.error_code in ignore_rules or "S005" in ignore_rules:
+                token.remove_error(token.original.strip())
             else:
+                # The word was corrected: the correction is of the token
                 token.set_error(
                     SpellingError(
                         "005",
                         "Rita á '{}' sem '{}'".format(token.original.strip(), token.txt).strip(),
-                        original=" ".join(original),
-                        suggest=" ".join(suggest),
+                        original=token.original.strip(),
+                        suggest=token.txt,
                     ),
                 )
 
@@ -3298,7 +3483,9 @@ class CorrectionPipeline(DefaultPipeline):
         if not only_ci:
             ct_stream = handle_multiword_errors(ct_stream, self._db, token_ctor, ignore_rules, self.settings)
         # Fix capitalization
-        ct_stream = fix_capitalization(ct_stream, self._db, token_ctor, only_ci, ignore_rules, self.settings)
+        ct_stream = fix_capitalization(
+            ct_stream, self._db, token_ctor, only_ci, ignore_rules, self.settings, self._corrector
+        )
         # Fix single-word errors
         ct_stream = lookup_unknown_words(
             ct_stream,

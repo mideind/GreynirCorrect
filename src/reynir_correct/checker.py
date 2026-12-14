@@ -71,7 +71,7 @@ from reynir.incparser import ICELANDIC_RATIO
 from reynir.reducer import Reducer
 from reynir.reynir import Job, ProgressFunc, DEFAULT_MAX_SENT_TOKENS
 from reynir.simpletree import SimpleTree
-from tokenizer import Abbreviations, Tok
+from tokenizer import Abbreviations, BIN_Tuple, Tok
 
 from .settings import Settings
 from .annotation import Annotation
@@ -311,6 +311,41 @@ class GreynirCorrect(Greynir):
         assert GreynirCorrect._reducer is not None
         return GreynirCorrect._reducer
 
+    # The word categories of abbreviations that are written out in the same
+    # way wherever they stand: adverbs, prepositions, conjunctions and phrases
+    _UNINFLECTED = frozenset(("ao", "fs", "st"))
+
+    @classmethod
+    def abbreviation_to_write_out(cls, txt: str) -> bool:
+        """Return True if the text is an abbreviation that is better written
+        out in formal text: one with a period, of a word or a phrase that is
+        not inflected ('t.d.', 'm.a.', 'skv.', 'o.s.frv.'). Acronyms and names
+        ('ESB', 'RÚV', 'NATO') are not written out, and the abbreviations of
+        nouns and adjectives are part of how amounts, references and
+        names are written ('500 kr.', 'bls. 12', 'dr. Jón', 'Marel hf.')."""
+        if "." not in txt:
+            return False
+        meanings = cls._abbreviation_meanings(txt)
+        return bool(meanings) and all(m.ordfl in cls._UNINFLECTED for m in meanings)
+
+    @staticmethod
+    def _abbreviation_meanings(txt: str) -> List[BIN_Tuple]:
+        """The meanings of an abbreviation, also where it has a capital
+        letter as the first word of a sentence ('T.d.')"""
+        meanings = Abbreviations.DICT.get(txt)
+        if meanings is None and txt[:1].isupper():
+            meanings = Abbreviations.DICT.get(txt[:1].lower() + txt[1:])
+        return list(meanings or [])
+
+    @classmethod
+    def abbreviation_written_out(cls, txt: str) -> Optional[str]:
+        """Return an abbreviation written out, if there is only one way to do that"""
+        written_out = {m.stofn for m in cls._abbreviation_meanings(txt)}
+        if len(written_out) != 1:
+            return None
+        result = written_out.pop()
+        return result[:1].upper() + result[1:] if txt[:1].isupper() else result
+
     def annotate(self, sent: Sentence) -> List[Annotation]:
         """Returns a list of annotations for a sentence object, containing
         spelling and grammar annotations of that sentence"""
@@ -402,7 +437,7 @@ class GreynirCorrect(Greynir):
                         suggest=t.error_suggest,
                     )
                     ann.append(a)
-            elif t.txt in Abbreviations.DICT:
+            elif self.abbreviation_to_write_out(t.txt):
                 # We found an abbreviation and we want to write it out
                 # TODO handle TOK.Amount
                 annotate = True
@@ -434,8 +469,8 @@ class GreynirCorrect(Greynir):
                         code="E006",
                         text="Skammstafanir ætti að skrifa út",
                         detail="Best er að skrifa skammstafanir út í formlegu máli.",
-                        original=getattr(t, "original", ""),
-                        suggest=getattr(t, "txt", ""),
+                        original=t.txt,
+                        suggest=self.abbreviation_written_out(t.txt),
                     )
                     ann.append(a)
 

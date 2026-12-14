@@ -97,6 +97,137 @@ MISSING_WORDS: List[MissingWord] = [
 # Variants not needed for lookup
 SKIPVARS = frozenset(("op", "subj", "0", "1", "2"))
 
+# The genders, which are the word categories of nouns in BÍN
+GENDERS = frozenset(("kk", "kvk", "hk"))
+
+# Forms of the demonstrative pronoun 'sá' that are personal pronouns as well
+PERSONAL_PRONOUN_FORMS = frozenset(("það", "því", "þess", "þau", "þeir", "þær", "þá", "þeim", "þeirra"))
+
+# Terminal categories of words that stand between a pronoun and its noun
+ADJECTIVE_LIKE = frozenset(("lo", "raðnr", "töl", "to", "tala"))
+
+# Nouns of time, which are commonly definite after a demonstrative pronoun
+# ('í þetta skiptið', 'þessa dagana', 'þann daginn', 'þetta árið')
+TIME_NOUNS = frozenset(
+    (
+        "augnablik",
+        "ár",
+        "áratugur",
+        "dagur",
+        "dægur",
+        "haust",
+        "helgi",
+        "kvöld",
+        "leiktíð",
+        "misseri",
+        "morgunn",
+        "mánuður",
+        "mínúta",
+        "nótt",
+        "sinn",
+        "skipti",
+        "stund",
+        "sumar",
+        "tímabil",
+        "vertíð",
+        "vetur",
+        "vika",
+        "vor",
+        "öld",
+        "önn",
+    )
+)
+
+# Verbs and other words that introduce reported speech. Within reported
+# speech, the subjunctive is used in subclauses of every kind ('Hann segir að
+# þeir sem komi fái kaffi', 'Hún telur að ef veðrið verði gott mæti margir')
+REPORTING_WORDS = frozenset(
+    (
+        "álíta",
+        "árétta",
+        "benda",
+        "efa",
+        "efast",
+        "fullyrða",
+        "greina",
+        "gruna",
+        "halda",
+        "herma",
+        "hyggja",
+        "gagnrýna",
+        "ítreka",
+        "kalla",
+        "kvarta",
+        "kveða",
+        "lýsa",
+        "meina",
+        "nefna",
+        "neita",
+        "óttast",
+        "saka",
+        "samkvæmt",
+        "segja",
+        "skrifa",
+        "spyrja",
+        "staðhæfa",
+        "svara",
+        "sögn",
+        "telja",
+        "tilkynna",
+        "tjá",
+        "trúa",
+        "útskýra",
+        "viðurkenna",
+        "vísa",
+        "vilja",
+        "vona",
+        "þykja",
+        "ætla",
+    )
+)
+
+# Words after which a relative clause may have the subjunctive: a negated or
+# indefinite antecedent ('Ég þekki engan sem geti þetta', 'Er einhver hér
+# sem kunni frönsku?')
+NEGATIVE_OR_INDEFINITE = frozenset(
+    ("aldrei", "einhver", "eitthvað", "ekkert", "ekki", "enginn", "fár", "hver", "neinn", "nokkur", "varla")
+)
+
+# Verbs that take 'eftir að' and a clause in the subjunctive ('Hann beið
+# eftir að hún hefði lokið verkinu'), which is not a temporal clause
+VERBS_WITH_EFTIR = frozenset(("bíða", "falast", "ganga", "kalla", "leita", "óska", "sækja", "vonast"))
+
+# Verbs so common that a form of theirs is seldom anything else, although
+# it may be a form of a noun or another word as well ('hafi', 'verði', 'taki')
+VERBS_BEFORE_OTHER_WORDS = frozenset(
+    (
+        "bera",
+        "eiga",
+        "fara",
+        "fá",
+        "ganga",
+        "gera",
+        "geta",
+        "hafa",
+        "halda",
+        "koma",
+        "láta",
+        "mega",
+        "ná",
+        "standa",
+        "taka",
+        "vera",
+        "verða",
+        "vilja",
+        "vita",
+        "þurfa",
+    )
+)
+
+# Nouns that are definite after the pronoun 'sá' in set phrases ('taka þann
+# kostinn að...', 'hafa þann háttinn á', 'taka þann pólinn í hæðina')
+DEFINITE_AFTER_SÁ = frozenset(("háttur", "kostur", "leið", "póll", "siður", "vegur"))
+
 
 class IcelandicPlaces:
 
@@ -1338,42 +1469,101 @@ class PatternMatcher:
             )
         )
 
+    # Verbs of state, perception and feeling. They do not describe something
+    # that is going on, so that 'vera að' does not go well with them: 'Ég
+    # skil þetta ekki' is preferred to 'Ég er ekki að skilja þetta'.
+    VERBS_WITHOUT_VERA_AÐ = frozenset(
+        (
+            "búast",
+            "dýrka",
+            "eiga",
+            "elska",
+            "fíla",
+            "hata",
+            "heyra",
+            "kunna",
+            "langa",
+            "líka",
+            "meina",
+            "muna",
+            "nenna",
+            "óttast",
+            "sakna",
+            "sjá",
+            "skilja",
+            "skulda",
+            "skynja",
+            "treysta",
+            "trúa",
+            "upplifa",
+            "virða",
+            "vita",
+            "vilja",
+            "vona",
+            "þekkja",
+            "þola",
+            "þurfa",
+            "þykja",
+        )
+    )
+    # 'Liðið er að spila vel', 'Hann er að standa sig illa'
+    ADVERBS_OF_SUCCESS = frozenset(("vel", "illa", "betur", "verr", "best", "verst", "ágætlega", "frábærlega"))
+    REFLEXIVE_PRONOUNS = frozenset(("sig", "mig", "þig", "okkur", "ykkur"))
+
     def vera_að(self, match: SimpleTree) -> None:
-        """'vera að' in front of verb is unneccessary"""
-        # TODO don't match verbs that allow 'vera að'
-        so = match.first_match("VP >> 'vera'")
-        if so is None:
+        """'vera að' in front of a verb of state ('Ég er ekki að skilja þetta'),
+        or of a verb with an adverb of manner that tells how well things
+        go ('Liðið er að spila vel'), where the simple verb is preferred.
+        'Vera að' with a verb of activity is what the language has for
+        something that is going on ('Við erum að opna gámana') and is left alone."""
+        vp = match.first_match("VP > [VP > { @'vera' } (ADVP|NP-SUBJ)? IP-INF > {TO > nhm}]")
+        if vp is None:
             return
-        so = so.first_match("so")
-        if so is None:
+        ipinf = next((child for child in vp.children if child.tag == "IP-INF"), None)
+        if ipinf is None:
+            return
+        inf_start, _ = ipinf.span
+        # The form of 'vera' that the infinitive goes with: the last one in front of it
+        so: Optional[SimpleTree] = None
+        for node in vp.descendants:
+            if node.is_terminal and node.tcat == "so" and node.lemma == "vera":
+                if node.index is not None and node.index < inf_start:
+                    so = node
+        if so is None or {"fh", "vh"}.isdisjoint(so.all_variants):
             return
         subj = match.first_match("NP-SUBJ")
         if subj is None:
             return
         works = False
-        # TODO For now, only correct if the subject is a 1st or 2nd person pronoun or person name
+        # Only if the subject is a 1st or 2nd person pronoun or a person name
         allowed: FrozenSet[str] = frozenset(["PERSON"])
         for x in subj.children:
             if x.is_terminal and x.kind != "PUNCTUATION":
                 if x.kind in allowed:
                     works = True
                 if x.cat and x.cat == "pfn":
-                    if {"p1", "p2"} & frozenset(x.all_variants):
+                    # In the nominative: not 'okkar' in 'Okkar hlutverk er að skilja þarfirnar'
+                    if {"p1", "p2"} & frozenset(x.all_variants) and "nf" in x.all_variants:
                         works = True
         if not works:
             return
-        # nhm = match.first_match("TO > nhm").first_match("nhm")
         start, _ = so.span
-        ipinf = match.first_match("IP-INF >> VP")
-        if ipinf is None:
-            return
         realso = ipinf.first_match("so_nh")
         if realso is None:
             return
         _, end = realso.span
+        if end <= start:
+            return
         if "þt" in so.all_variants:
             # The past tense behaves differently, much less likely to be an error
             return
+        if realso.lemma not in self.VERBS_WITHOUT_VERA_AÐ and not ("mm" in realso.all_variants and realso.lemma == "finna"):
+            # A verb of activity: only with an adverb that tells how well it goes
+            following = [t.txt.lower() for t in self._tokens[end + 1 : end + 3]]
+            if following[:1] and following[0] in self.REFLEXIVE_PRONOUNS:
+                following = following[1:]
+            if not following or following[0] not in self.ADVERBS_OF_SUCCESS:
+                return
         suggest = PatternMatcher.get_wordform(realso.text.lower(), realso.lemma, realso.cat, so.all_variants)
         if not suggest:
             return
@@ -1952,78 +2142,170 @@ class PatternMatcher:
             )
         )
 
+    @staticmethod
+    def conjunction_words(clause: SimpleTree) -> List[str]:
+        """The words of the conjunction that a subclause begins with, in lower case"""
+        for child in clause.children:
+            if child.tag == "C":
+                return [word for node in child.descendants if node.is_terminal for word in node.text.lower().split()]
+        return []
+
+    @staticmethod
+    def finite_verbs(clause: SimpleTree) -> List[SimpleTree]:
+        """The finite verbs of a clause itself, leaving out those of
+        the clauses and phrases within it"""
+        result: List[SimpleTree] = []
+
+        def scan(node: SimpleTree) -> None:
+            for child in node.children:
+                if child.is_terminal:
+                    if child.tcat == "so" and not {"fh", "vh"}.isdisjoint(child.all_variants):
+                        result.append(child)
+                elif child.tag == "IP" or (child.tag or "").startswith("VP"):
+                    scan(child)
+
+        scan(clause)
+        return result
+
+    @staticmethod
+    def is_sure_mood(so: SimpleTree, mood: str) -> bool:
+        """Return True if the verb can not well be anything else than a form
+        in the given mood: 'fh' for the indicative, or 'vh' for the present
+        subjunctive. The parser may have chosen a verb where the writer had
+        a noun ('sem dæmi um þetta', 'á láni') or another form of a verb
+        ('ef svo færi', 'ef ráðist er á hann') in mind."""
+        _, entries = BIN.lookup(so.text.lower())
+        person = next((v[1] + "P" for v in so.all_variants if v in {"p1", "p2", "p3"}), "")
+        for entry in entries:
+            mark = entry.mark
+            if entry.ofl != "so":
+                if so.lemma not in VERBS_BEFORE_OTHER_WORDS:
+                    return False
+            elif mood == "fh":
+                if "VH" in mark:
+                    # 'kunni' is both the past indicative and the present subjunctive
+                    return False
+            elif "VH-NT" not in mark and ("FH-NT" not in mark or not person or person in mark):
+                # Another form than the present subjunctive, unless it is
+                # an indicative form in another person ('sé' of 'sjá')
+                return False
+        return True
+
+    def in_reported_speech(self, clause: SimpleTree) -> bool:
+        """Return True if the sentence that the clause is in has signs of
+        being reported speech: a verb in the subjunctive, or a word that
+        introduces reported speech, outside the clause"""
+        first, last = clause.span
+        for node in self._terminal_nodes:
+            index = node.index
+            if index is None:
+                continue
+            if node.lemma in REPORTING_WORDS:
+                # Also within the clause: 'ef það er rétt sem þú segir, að þeim hafi fundist það'
+                return True
+            if node.tcat == "so" and "vh" in node.all_variants and not first <= index <= last:
+                return True
+        return False
+
+    def lemma_before(self, clause: SimpleTree, lemmas: FrozenSet[str]) -> bool:
+        """Return True if a word with one of the given lemmas
+        precedes the clause in its sentence"""
+        first, _ = clause.span
+        return any(
+            node.index is not None and node.index < first and node.lemma in lemmas for node in self._terminal_nodes
+        )
+
     def mood_sub(self, kind: str, match: SimpleTree) -> None:
         """Subjunctive mood, present tense, is used instead of indicative
-        in conditional ("COND"), purpose ("PURP"), relative ("REL")
-        or temporal ("TEMP/w") subclauses"""
-        vp = match.first_match("VP > so_vh")
-        if vp is None:
+        in conditional ("COND"), relative ("REL") or temporal ("TEMP/w")
+        subclauses"""
+        conjunction = self.conjunction_words(match)
+        if not conjunction:
             return
-        so = vp.first_match("so")
-        if so is None:
-            return
-        start, end = so.span
-        if "þt" in so.all_variants:
-            return
-        variants = set(so.all_variants) - {"vh"}
-        variants.add("fh")
-        so_text = so.text.lower()
-        suggest = PatternMatcher.get_wordform(so_text, so.lemma, so.cat, variants)
-        if suggest == so_text:
-            return
-        if not suggest:
-            return
-        text = f"Hér á líklega að nota framsöguhátt sagnarinnar '{so_text}', " f"þ.e. '{suggest}'."
-        detail = ""
-        sent_kind = ""
         if kind == "COND":
-            sent_kind = "skilyrðissetningum á borð við 'Z' í 'X gerir Y ef Z'"
-        elif kind == "PURP":
-            sent_kind = "tilgangssetningum á borð við 'Z' í 'X gerir Y til þess að Z'"
-        elif kind == "TEMP/w":
-            sent_kind = "tíðarsetningum á borð við 'Z' í 'X gerði Y áður en Z'"
+            # 'nema' takes the subjunctive: 'Ég fer ekki nema hann komi'
+            if conjunction[0] != "ef":
+                return
         elif kind == "REL":
-            detail = "Í tilvísunarsetningum er aðeins framsöguháttur sagna tækur."
+            if conjunction[0] != "sem":
+                return
+            if self.lemma_before(match, NEGATIVE_OR_INDEFINITE) or self._tokens[-1].txt == "?":
+                return
+        elif kind == "TEMP/w":
+            # 'áður en' and 'þangað til' take either mood
+            if conjunction[0] not in {"þegar", "eftir"}:
+                return
         else:
             return
-        if not detail:
-            detail = f"Í {sent_kind} er yfirleitt notaður framsöguháttur sagna."
-        self._ann.append(
-            Annotation(
-                start=start,
-                end=end,
-                code="P_MOOD_" + kind,
-                text=text,
-                detail=detail,
-                original=so.text,
-                suggest=emulate_case(suggest, template=so.text),
+        if self.in_reported_speech(match):
+            return
+        for so in self.finite_verbs(match):
+            variants = set(so.all_variants)
+            if "vh" not in variants or "þt" in variants:
+                continue
+            if kind == "TEMP/w" and conjunction[0] == "eftir":
+                # 'eftir að hann hafi komið' is the common mistake; the
+                # clause of 'bíða eftir að hann komi' is not a temporal clause
+                if so.lemma != "hafa" or self.lemma_before(match, VERBS_WITH_EFTIR):
+                    continue
+            if not self.is_sure_mood(so, "vh"):
+                continue
+            start, end = so.span
+            variants.discard("vh")
+            variants.add("fh")
+            so_text = so.text.lower()
+            suggest = PatternMatcher.get_wordform(so_text, so.lemma, so.cat, variants)
+            if not suggest or suggest == so_text:
+                continue
+            text = f"Hér á líklega að nota framsöguhátt sagnarinnar '{so_text}', " f"þ.e. '{suggest}'."
+            if kind == "COND":
+                sent_kind = "skilyrðissetningum á borð við 'Z' í 'X gerir Y ef Z'"
+            elif kind == "TEMP/w":
+                sent_kind = "tíðarsetningum á borð við 'Z' í 'X gerði Y þegar Z'"
+            else:
+                sent_kind = "tilvísunarsetningum á borð við 'Z' í 'X sem Z'"
+            detail = f"Í {sent_kind} er yfirleitt notaður framsöguháttur sagna, nema í óbeinni ræðu."
+            self._ann.append(
+                Annotation(
+                    start=start,
+                    end=end,
+                    code="P_MOOD_" + kind,
+                    text=text,
+                    detail=detail,
+                    original=so.text,
+                    suggest=emulate_case(suggest, template=so.text),
+                )
             )
-        )
 
     def mood_ind(self, kind: str, match: SimpleTree) -> None:
         """Indicative mood is used instead of subjunctive
         in concessive or purpose subclauses"""
-        vp = match.first_match("VP > so_fh")
-        if vp is None:
+        conjunction = self.conjunction_words(match)
+        if not conjunction:
             return
-        so = vp.first_match("so")
-        if so is None:
-            return
-        start, end = so.span
-        variants = set(so.all_variants) - {"fh"}
-        variants.add("vh")
-        so_text = so.text.lower()
-        suggest = PatternMatcher.get_wordform(so_text, so.lemma, so.cat, variants)
-        if not suggest or suggest == so_text:
-            return
-        text = f"Hér er réttara að nota viðtengingarhátt " f"sagnarinnar '{so.lemma}', þ.e. '{suggest}'."
         if kind == "ACK":
+            if "þótt" in conjunction or conjunction[0] == "þrátt":
+                pass
+            elif conjunction[0] in {"þó", "jafnvel"} and conjunction[-1] == "að":
+                # 'þó að' is a conjunction at the start of a clause, but an
+                # adverb and the conjunction of another clause in 'Ljóst er
+                # þó að þetta verður erfitt' and 'Hann segir þó að hún kemur'
+                first, _ = match.span
+                if first > 0 and self._tokens[first - 1].txt.lower() not in {",", "en", "og", "eða", "enda"}:
+                    return
+            else:
+                # 'enda' takes the indicative: '..., enda hefur hann gaman af því'
+                return
             detail = (
                 "Í viðurkenningarsetningum á borð við 'Z' í dæminu "
                 "'X gerði Y þrátt fyrir að Z' á sögnin að vera í "
                 "viðtengingarhætti fremur en framsöguhætti."
             )
         elif kind == "PURP":
+            # 'svo' and 'svo að' begin clauses of result as well, and
+            # they have the indicative: 'Hann var veikur svo að hann kom ekki'
+            if conjunction[0] != "til":
+                return
             detail = (
                 "Í tilgangssetningum á borð við 'Z' í dæminu "
                 "'X gerði Y til þess að Z' á sögnin að vera í "
@@ -2031,17 +2313,33 @@ class PatternMatcher:
             )
         else:
             return
-        self._ann.append(
-            Annotation(
-                start=start,
-                end=end,
-                code="P_MOOD_" + kind,
-                text=text,
-                detail=detail,
-                original=so.text,
-                suggest=emulate_case(suggest, template=so.text),
+        for so in self.finite_verbs(match):
+            variants = set(so.all_variants)
+            if "fh" not in variants or not self.is_sure_mood(so, "fh"):
+                continue
+            start, end = so.span
+            variants.discard("fh")
+            variants.add("vh")
+            so_text = so.text.lower()
+            lemma = so.lemma
+            if lemma == "hefja" and so_text in {"hef", "hefur"}:
+                # The auxiliary verb, far more often than not
+                lemma = "hafa"
+            suggest = PatternMatcher.get_wordform(so_text, lemma, so.cat, variants)
+            if not suggest or suggest == so_text:
+                continue
+            text = f"Hér er réttara að nota viðtengingarhátt " f"sagnarinnar '{lemma}', þ.e. '{suggest}'."
+            self._ann.append(
+                Annotation(
+                    start=start,
+                    end=end,
+                    code="P_MOOD_" + kind,
+                    text=text,
+                    detail=detail,
+                    original=so.text,
+                    suggest=emulate_case(suggest, template=so.text),
+                )
             )
-        )
 
     # Verbs of belief, hope, wish and doubt whose 'að' clause object takes
     # the subjunctive: 'Ég held að hann sé heima', not 'er'. Verbs of
@@ -2239,38 +2537,65 @@ class PatternMatcher:
         fn = match.first_match("fn")
         if fn is None:
             return
-        comma = match.first_match('@","')
-        if comma is not None:
-            return
         fn_lemma = fn.lemma
         if fn_lemma not in {"sá", "þessi"}:
             return
-        start, end = match.span
-        suggest = no.lemma
+        if fn.text.lower() in PERSONAL_PRONOUN_FORMS:
+            # 'þau hjónin', 'þeir bræðurnir' are a personal pronoun and a noun
+            # in apposition, and with 'það' the next word is more often
+            # something else than a noun ('það orðið of seint', 'það metið')
+            return
+        first, last = fn.index, no.index
+        if first is None or last is None or first >= last:
+            return
+        # The words from the pronoun to the noun: nothing but adjectives
+        # and numbers may stand between them ('þessi stóri maðurinn')
+        leaves = [
+            node for node in match.descendants if node.is_terminal and node.index is not None and first <= node.index <= last
+        ]
+        if len(leaves) != last - first + 1 or any(node.tcat not in ADJECTIVE_LIKE for node in leaves[1:-1]):
+            return
+        # They are to agree in case and number
+        if not (set(fn.all_variants) & set(no.all_variants) & ALL_CASES) or not (
+            set(fn.all_variants) & set(no.all_variants) & {"et", "ft"}
+        ):
+            return
+        no_lemma = no.lemma
+        if no_lemma in TIME_NOUNS or (fn_lemma == "sá" and no_lemma in DEFINITE_AFTER_SÁ):
+            # 'í þetta skiptið', 'þessa dagana', 'það árið' and 'taka þann
+            # kostinn að...' are established usage
+            return
+        _, entries = BIN.lookup(no.text)
+        if not entries or any(e.ofl not in GENDERS or not e.mark.endswith("gr") for e in entries):
+            # The word is not a definite noun and nothing else ('þessum keppnum'
+            # is a form of 'keppni', 'sú minnsta síðan' is not about a page)
+            return
         variants = set(no.all_variants)
         variants.discard("gr")
         variants.discard(no.cat)  # all_variants for no_ terminals includes the gender
         variants.add("nogr")
-        v = BIN.lookup_variants(no.lemma, no.cat, tuple(variants))
+        v = BIN.lookup_variants(no_lemma, no.cat, tuple(variants))
         if not v:
             return
-        suggest = v[0].bmynd.replace("-", "")
-        text = f"Hér ætti annaðhvort að sleppa '{fn.tidy_text}' eða " f"breyta '{no.tidy_text}' í '{suggest}'."
+        suggest_noun = v[0].bmynd.replace("-", "")
+        original = " ".join(node.text for node in leaves)
+        suggest = " ".join([node.text for node in leaves[:-1]] + [suggest_noun])
+        if suggest == original:
+            # No need to annotate, no changes were made
+            return
+        text = f"Hér ætti annaðhvort að sleppa '{fn.tidy_text}' eða " f"breyta '{no.tidy_text}' í '{suggest_noun}'."
         detail = (
             "Hér er notuð tvöföld ákveðni, þ.e. ábendingarfornafn á undan "
             "nafnorði með greini. Það er ekki í samræmi við viðtekinn málstaðal."
         )
-        if suggest == match.tidy_text:
-            # No need to annotate, no changes were made
-            return
         self._ann.append(
             Annotation(
-                start=start,
-                end=end,
+                start=first,
+                end=last,
                 code="P_DOUBLE_DEFINITE",
                 text=text,
                 detail=detail,
-                original=match.tidy_text,
+                original=original,
                 suggest=suggest,
             )
         )

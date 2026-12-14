@@ -39,6 +39,14 @@ Other categories currently covered are:
 +------------+----------------------------------------------------------------------------------------------+
 || ``E004``  |  The sentence is probably not in Icelandic.                                                  |
 +------------+----------------------------------------------------------------------------------------------+
+|| ``E005``  |  The sentence is long, 30 words or more, and might be split up.                              |
++------------+----------------------------------------------------------------------------------------------+
+|| ``E006``  |  An abbreviation that should be written out in formal text ('t.d.' > 'til dæmis'). Given for |
+||           |  abbreviations of adverbs, prepositions, conjunctions and phrases, which have one form when  |
+||           |  written out; not for acronyms ('ESB') or abbreviated nouns ('kr.', 'hf.').                  |
++------------+----------------------------------------------------------------------------------------------+
+|| ``E007``  |  The sentence contains exclamation marks, inappropriate in formal text.                      |
++------------+----------------------------------------------------------------------------------------------+
 || ``N001``  |  Wrong quotation marks.                                                                      |
 +------------+----------------------------------------------------------------------------------------------+
 || ``N002``  |  Three periods should be an ellipsis. A warning is given.                                    |
@@ -53,6 +61,17 @@ Other categories currently covered are:
 ||           |  its parts ('töluðu við hvorn annan' > 'hvor við annan'). A warning.                         |
 ||           |  ``P_MISSING_WORD``: a phrase that is usually written with a word which is not there         |
 ||           |  ('á eigin spýtur' > 'upp á eigin spýtur'). A warning.                                       |
+||           |  ``P_MOOD_ACK``, ``P_MOOD_PURP``: the indicative where the subjunctive is usual, after       |
+||           |  'þótt', 'þrátt fyrir að' and 'til þess að'. ``P_MOOD_COND``, ``P_MOOD_REL``,                |
+||           |  ``P_MOOD_TEMP``: the subjunctive after 'ef', 'sem' and 'þegar'. The latter three are not    |
+||           |  given in reported speech, where the subjunctive is right in every subordinate clause.       |
+||           |  ``P_NT_ÍTölu``: the verb is not in the number of its subject. ``P_NT_FsMeðFallstjórn``: the |
+||           |  wrong case after a preposition. Both are given only where the words can not be read in      |
+||           |  another way (the subject is surely singular or plural; the noun phrase is a simple one).    |
+||           |  ``P_DOUBLE_DEFINITE``: a noun with the article right after 'sá' or 'þessi' ('þessi maðurinn'|
+||           |  > 'þessi maður').                                                                           |
+||           |  ``P_VeraAð``: 'vera að' with a verb of state or opinion ('ég er ekki að skilja þetta' > 'ég |
+||           |  skil þetta ekki'). Not given for verbs of activity.                                         |
 +------------+----------------------------------------------------------------------------------------------+
 || ``S001``  |  Common errors that cannot be interpreted as other words. Should be corrected.               |
 +------------+----------------------------------------------------------------------------------------------+
@@ -63,7 +82,9 @@ Other categories currently covered are:
 +------------+----------------------------------------------------------------------------------------------+
 || ``S004``  |  Rare word, a more common one has been substituted.                                          |
 +------------+----------------------------------------------------------------------------------------------+
-|| ``S005``  |  Annotation was lost due to subsequent merging of tokens, a generic message is given.        |
+|| ``S005``  |  A word was corrected and then merged with others into one token (a name, an amount), so that|
+||           |  the annotation of the word itself was lost. A generic message is given, with the original   |
+||           |  text and the corrected one.                                                                 |
 +------------+----------------------------------------------------------------------------------------------+
 || ``T001``  |  Taboo word usage warning, with suggested replacement.                                       |
 +------------+----------------------------------------------------------------------------------------------+
@@ -83,7 +104,8 @@ Other categories currently covered are:
 +------------+----------------------------------------------------------------------------------------------+
 || ``Z001``  |  Word should begin with a lowercase letter.                                                  |
 +------------+----------------------------------------------------------------------------------------------+
-|| ``Z002``  |  Word should begin with an uppercase letter.                                                 |
+|| ``Z002``  |  Word should begin with an uppercase letter. Not given for a word after a colon, where a     |
+||           |  capital is optional, unless direct speech begins there.                                     |
 +------------+----------------------------------------------------------------------------------------------+
 || ``Z003``  |  Month name should begin with a lowercase letter.                                            |
 +------------+----------------------------------------------------------------------------------------------+
