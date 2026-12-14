@@ -343,6 +343,8 @@ GCtoIEC = {
     "P_NT_Annarar": ["pro-inflection"],
     "P_NT_Annari": ["pro-inflection"],
     "P_NT_Einkunn": ["agreement-concord"],
+    "P_PRED_AGREEMENT": ["agreement-pred"],
+    "P_CONCORD": ["agreement-concord"],
     "P_NT_EinnAf": ["agreement"],
     "P_NT_EndingANA": ["n4nn"],
     "P_NT_EndingIR": ["nominal-inflection"],

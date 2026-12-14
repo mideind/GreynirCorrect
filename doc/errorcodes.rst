@@ -68,6 +68,15 @@ Other categories currently covered are:
 ||           |  ``P_NT_ÍTölu``: the verb is not in the number of its subject. ``P_NT_FsMeðFallstjórn``: the |
 ||           |  wrong case after a preposition. Both are given only where the words can not be read in      |
 ||           |  another way (the subject is surely singular or plural; the noun phrase is a simple one).    |
+||           |  ``P_NT_ÍTölu`` is also given where two persons joined by 'og' have a verb in the singular   |
+||           |  ('Jón og Gunna fór heim' > 'fóru').                                                         |
+||           |  ``P_PRED_AGREEMENT``: an adjective or a participle with 'vera' or 'verða' is not in the     |
+||           |  gender and number of the subject ('Stefnan var tekinn' > 'tekin'). Given only where the     |
+||           |  gender and number of the subject are certain.                                               |
+||           |  ``P_CONCORD``: a determiner ('þessi', 'hinn', 'enginn', 'báðir', 'nokkur') is not in the    |
+||           |  gender, number and case of the noun that it stands with ('á þessu tímapunkti' > 'þessum').  |
+||           |  Given for a sentence that has no parse as it stands and has one with the suggested form,    |
+||           |  in place of ``E001``.                                                                       |
 ||           |  ``P_DOUBLE_DEFINITE``: a noun with the article right after 'sá' or 'þessi' ('þessi maðurinn'|
 ||           |  > 'þessi maður').                                                                           |
 ||           |  ``P_VeraAð``: 'vera að' with a verb of state or opinion ('ég er ekki að skilja þetta' > 'ég |

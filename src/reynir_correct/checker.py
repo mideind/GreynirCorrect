@@ -57,7 +57,7 @@ import os
 import importlib.util
 from importlib.abc import Loader
 from importlib.machinery import ModuleSpec
-from threading import Lock
+from threading import Lock, local
 from types import ModuleType
 
 from islenska.basics import Ksnid
@@ -75,6 +75,7 @@ from tokenizer import Abbreviations, BIN_Tuple, Tok
 
 from .settings import Settings
 from .annotation import Annotation
+from .concord import determiner_forms
 from .errfinder import ErrorDetectionToken, ErrorFinder
 from .errtokenizer import CorrectionPipeline, CorrectToken, settings_or_default
 from .pattern import PatternMatcher
@@ -254,6 +255,8 @@ class GreynirCorrect(Greynir):
     _parser: Optional[ErrorDetectingParser] = None
     _reducer: Optional[Reducer] = None
     _lock = Lock()
+    # Set in a thread while it parses a sentence anew with a word replaced
+    _state = local()
 
     def __init__(
         self,
@@ -520,6 +523,10 @@ class GreynirCorrect(Greynir):
             )
             ann.append(a)
 
+        elif not parsed and (concord := self.concord_annotation(sent)) is not None:
+            # The sentence has a parse when a determiner is put in the form
+            # of its noun: point at that, not at the sentence as a whole
+            ann.append(concord)
         elif not parsed:
             # If the sentence couldn't be parsed,
             # put an annotation on it as a whole.
@@ -577,10 +584,53 @@ class GreynirCorrect(Greynir):
                 i += 1
         return ann
 
+    def concord_annotation(self, sent: Sentence) -> Optional[Annotation]:
+        """For a sentence without a parse: if it has a determiner that does
+        not go with its noun ('þessu mönnum'), and the sentence has a parse
+        with the determiner in a form that does, return an annotation that
+        suggests that form. With more forms than one, the one that gives
+        the best parse is suggested."""
+        tokens = sent.tokens
+        for index, noun_index, forms in determiner_forms(tokens):
+            original = tokens[index].txt
+            best: Optional[Tuple[int, str]] = None
+            for form in forms:
+                if original[:1].isupper():
+                    form = form.capitalize()
+                words = [form if ix == index else t.txt for ix, t in enumerate(tokens) if t.txt]
+                self._state.reparsing = True
+                try:
+                    fixed = self.parse_single(correct_spaces(" ".join(words)))
+                finally:
+                    self._state.reparsing = False
+                if fixed is None or fixed.tree is None:
+                    continue
+                score = fixed.score or 0
+                if best is None or score > best[0]:
+                    best = (score, form)
+            if best is not None:
+                suggest = best[1]
+                return Annotation(
+                    start=index,
+                    end=index,
+                    code="P_CONCORD",
+                    text="'{0}' á sennilega að vera '{1}', eins og '{2}'".format(
+                        original, suggest, tokens[noun_index].txt
+                    ),
+                    detail="Fornafn sem stendur með nafnorði er í sama kyni, sömu tölu og sama falli og það.",
+                    original=original,
+                    suggest=suggest,
+                )
+        return None
+
     def create_sentence(self, job: Job, s: TokenList) -> AnnotatedSentence:
         """Create a fresh sentence object and annotate it
         before returning it to the client"""
         sent = AnnotatedSentence(job, s)
+        if getattr(self._state, "reparsing", False):
+            # A sentence that is parsed anew to try a correction: only
+            # the parse is of interest
+            return sent
         # Add spelling and grammar annotations to the sentence
         sent.annotations = self.annotate(sent)
         return sent

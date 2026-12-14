@@ -53,7 +53,7 @@ from reynir.verbframe import VerbErrors, VerbFrame
 
 from .annotation import Annotation
 from .errtokenizer import emulate_case
-from .pattern import BIN, PatternMatcher
+from .pattern import BIN, QUANTITY_NOUNS, PatternMatcher
 
 
 # Typing stuff
@@ -728,6 +728,26 @@ class ErrorFinder(ParseForestNavigator):
         _, entries = BIN.lookup(node.text)
         return bool(entries) and all(e.hluti != "alm" for e in entries)
 
+    # Common verbs whose plural is the form of a noun as well, but seldom is one
+    _VERBS_RARELY_NOUNS = frozenset(("benda", "fara", "gera", "geta", "hafa", "koma", "segja", "taka", "verða"))
+
+    def _starts_sentence(self, subj_start: int, subj_nodes: List[SimpleTree], so: SimpleTree, verb_index: int) -> bool:
+        """Return True if the subject begins the sentence with a noun that
+        is a form of the nominative only, and the verb, which is not a form
+        of a noun as well, comes right after the subject"""
+        if subj_start != 0 or verb_index != len(subj_nodes) or so.text[:1].isupper():
+            return False
+        head = subj_nodes[0]
+        if head.tcat != "no" or head.lemma.split("-")[-1] in QUANTITY_NOUNS:
+            return False
+        _, entries = BIN.lookup(head.text.lower())
+        if not entries or any(e.ofl not in self._GENDERS or not e.mark.startswith("NFET") for e in entries):
+            return False
+        if so.lemma in self._VERBS_RARELY_NOUNS:
+            return True
+        _, verb_entries = BIN.lookup(so.text.lower())
+        return all(e.ofl == "so" for e in verb_entries)
+
     @staticmethod
     def _may_be_infinitive(so: SimpleTree) -> bool:
         """Return True if the form of the verb is that of its infinitive as
@@ -824,6 +844,12 @@ class ErrorFinder(ParseForestNavigator):
         if any(n.text.lower() in self._CLAUSE_WORDS for n in subj_nodes):
             # A clause within the subject ('Mikilvægt að staðreyndir séu sagðar')
             return None
+        relative = max((ix for ix, n in enumerate(subj_nodes) if n.text.lower() == "sem"), default=-1)
+        if relative >= 0 and not any(n.tcat == "so" for n in subj_nodes[relative + 1 :]):
+            # The verb is that of a relative clause, which is about the noun
+            # in front of it and not about the first one: 'þeir komu í
+            # kjölfar stríðsins sem þá stóð'
+            return None
         subj_start, _ = self.node_span(cast(Node, ch0))
         word_before = self._tokens[subj_start - 1].txt.lower() if subj_start > 0 else ""
         if word_before in self._CASE_PREPOSITIONS:
@@ -847,7 +873,7 @@ class ErrorFinder(ParseForestNavigator):
                 persons = sum(
                     1
                     for n in subj_nodes
-                    if n.kind == "PERSON" or (n.tcat == "pfn" and "nf" in n.all_variants)
+                    if n.tcat in {"person", "pfn"} and "nf" in n.all_variants
                 )
                 if persons < 2:
                     return None
@@ -868,12 +894,15 @@ class ErrorFinder(ParseForestNavigator):
             if subj_nodes[-1].text.lower() == "það":
                 # 'Það eru margir á ferðinni'
                 return None
-            if self._may_be_infinitive(so):
+            if self._may_be_infinitive(so) and not self._starts_sentence(subj_start, subj_nodes, so, start):
                 # The form is that of the infinitive, and that is what it
                 # is, more often than not: after another verb ('hann hafi
-                # viljað rýma til'), with a verb left out ('myndi áhættan
-                # minnka og kostnaður lækka') or in a heading ('Ekki
-                # hræðast að blanda saman áferðum')
+                # viljað rýma til', 'segir fólk hafa áhyggjur'), with a
+                # verb left out ('myndi áhættan minnka og kostnaður
+                # lækka') or in a heading ('Ekki hræðast að blanda saman
+                # áferðum'). Not so where a noun in the nominative begins
+                # the sentence and the verb comes right after the subject
+                # ('Framburður vitna benda til þess')
                 return None
         following = [t.txt.lower() for t in self._tokens[end + 1 : end + 3]]
         if so.lemma == "vera" and following[:1] == ["að"] and following[1:2] and following[1] in self._VERA_AÐ_VERBS:
@@ -892,7 +921,9 @@ class ErrorFinder(ParseForestNavigator):
         elif "ft" in v:
             v -= {"ft"}
             v.add("et")
-        suggest = PatternMatcher.get_wordform(so.text.lower(), so.lemma, "so", v)
+        # 'hefur' is a form of 'hefja' as well, but hardly ever in a text
+        lemma = "hafa" if any(e.ofl == "so" and e.ord == "hafa" for e in verb_entries) else so.lemma
+        suggest = PatternMatcher.get_wordform(so.text.lower(), lemma, "so", v)
         suggest = emulate_case(suggest, template=origin)
         if suggest == origin or not suggest:
             # Avoid meaningless annotation
@@ -1218,13 +1249,28 @@ class ErrorFinder(ParseForestNavigator):
         ip = subjwhole.enclosing_tag("IP")
         if ip is None:
             return None
-        so = ip.first_match("so_et")
-        if so is None:
+        # The finite verb of the clause itself, not one in a clause within
+        # it ('45 manns létust þegar lest fór út af sporinu')
+        so = next(
+            (
+                leaf
+                for vp in ip.children
+                if vp.match_tag("VP") and not vp.is_terminal
+                for ch in vp.children
+                if ch.match_tag("VP") and not ch.is_terminal
+                for leaf in ch.descendants
+                if leaf.is_terminal and leaf.tcat == "so"
+            ),
+            None,
+        )
+        if so is None or "et" not in so.all_variants:
             return None
         start, end = so.span
         vars = set(so.all_variants) - {"et"}
         vars.add("ft")
         suggest = PatternMatcher.get_wordform(so.text.lower(), so.lemma, so.cat, vars)
+        if not suggest or suggest == so.text.lower():
+            return None
         return AnnotationDict(
             text=f"Sögn á að vera í fleirtölu líkt og frumlagið '{subject}'",
             detail="Sögnin á að vera í fleirtölu, þrátt fyrir 'manns' í frumlagi.",
