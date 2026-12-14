@@ -596,6 +596,16 @@ class Corrector:
             # print(result)
             yield "".join(result)
 
+    def _candidate_rank(self, candidate: Tuple[str, float]) -> Tuple[float, int, str]:
+        """Return the sort key of a candidate: its probability in context,
+        then its frequency as a single word, then the word itself. The
+        probabilities in the model are rounded, so that candidates often
+        have the very same one ('og þar', 'og var'), and they are generated
+        from sets: without the rest of the key, which of them came first
+        varied between runs of the program."""
+        word, log_prob = candidate
+        return (log_prob, max(self.freq(word), self.freq(word.title())), word)
+
     def _correct(
         self,
         original_word: str,
@@ -609,7 +619,7 @@ class Corrector:
             # No good candidates
             return word
         # Find the candidate with the highest probability
-        m = max(candidates, key=lambda t: t[1])
+        m = max(candidates, key=self._candidate_rank)
         if self._reject_best(m, original_word, word):
             # Best candidate is very unlikely: return the original word
             # print(f"Best candidate {m[0]} is highly unlikely, returning original {word}")
@@ -729,12 +739,12 @@ class Corrector:
         if Settings.DEBUG:
             for i, (c, log_prob) in enumerate(sorted(candidates, key=lambda t: t[1], reverse=True)[0:5]):
                 print("Candidate {0} for {1} is {2} with log_prob {3:.3f}".format(i + 1, word, c, log_prob))
-        m = max(candidates, key=lambda t: t[1])
+        m = max(candidates, key=self._candidate_rank)
         if self._reject_best(m, original_word, word):
             # Best candidate is very unlikely: return an empty list of suggestions
             # print(f"Best candidate {m[0]} is highly unlikely, returning an empty list")
             return []
-        candsort = sorted(candidates, key=lambda t: t[1], reverse=True)[0:5]
+        candsort = sorted(candidates, key=self._candidate_rank, reverse=True)[0:5]
         return candsort
 
     @staticmethod

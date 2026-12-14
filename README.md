@@ -173,8 +173,8 @@ for sent in result.sentences:
 Output:
 
 ```
-Hún fór heim til sýnar.
-P_NT_FsMeðFallstjórn Á sennilega að vera 'sýnar'
+Hún fór heim til sín.
+P_NT_FsMeðFallstjórn Á sennilega að vera 'sín'
 ```
 
 ## Use in threads

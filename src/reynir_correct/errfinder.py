@@ -38,7 +38,7 @@
 
 """
 
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union, cast
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union, cast
 from typing_extensions import Protocol, TypedDict
 
 import re
@@ -53,7 +53,7 @@ from reynir.verbframe import VerbErrors, VerbFrame
 
 from .annotation import Annotation
 from .errtokenizer import emulate_case
-from .pattern import PatternMatcher
+from .pattern import BIN, PatternMatcher
 
 
 # Typing stuff
@@ -702,6 +702,96 @@ class ErrorFinder(ParseForestNavigator):
             suggest=suggestion,
         )
 
+    # Terminal categories of numbers
+    _NUMERALS = frozenset(("töl", "to", "tala"))
+    # Terminal categories of words that go with a noun
+    _MODIFIERS = frozenset(("lo", "töl", "to", "tala", "ao", "eo", "raðnr"))
+    # Terminal categories of nouns and names
+    _NOUNS = frozenset(("no", "person", "sérnafn", "entity", "fyrirtæki", "gata"))
+    _GENDERS = frozenset(("kk", "kvk", "hk"))
+    _CONJUNCTIONS = frozenset(("og", "en", "eða", "né"))
+    # Words that begin a clause
+    _CLAUSE_WORDS = frozenset(("að", "hvort", "þegar", "ef"))
+    # 'vera að finna': the noun phrase in front of these is their object
+    _VERA_AÐ_VERBS = frozenset(("finna", "fá", "hafa", "heyra", "ræða", "sjá", "vænta"))
+    _PERSONAL_PRONOUNS_NF = {
+        "et": frozenset(("ég", "þú", "hann", "hún", "það")),
+        "ft": frozenset(("við", "þið", "þeir", "þær", "þau")),
+    }
+
+    @staticmethod
+    def _is_proper_name(node: SimpleTree) -> bool:
+        """Return True if the terminal is a name: an entity or person token,
+        or a word that BÍN has as a proper name and as nothing else"""
+        if node.kind in {"ENTITY", "PERSON"} or node.tcat in {"sérnafn", "person", "entity"}:
+            return True
+        _, entries = BIN.lookup(node.text)
+        return bool(entries) and all(e.hluti != "alm" for e in entries)
+
+    @staticmethod
+    def _may_be_infinitive(so: SimpleTree) -> bool:
+        """Return True if the form of the verb is that of its infinitive as
+        well, as the third person plural of the present tense is"""
+        if so.lemma in {"munu", "skulu"}:
+            # The infinitives of these are hardly ever seen
+            return False
+        _, entries = BIN.lookup(so.text.lower())
+        return any(e.ofl == "so" and e.mark.endswith("NH") for e in entries)
+
+    def _is_nominative_subject(self, token: Tok, so: SimpleTree) -> bool:
+        """Return True if the token, which follows the verb, is a name,
+        a personal pronoun or a noun with the article, in the nominative
+        and in the number of the verb"""
+        number = "ft" if "ft" in so.all_variants else "et"
+        if token.kind == TOK.PERSON:
+            return number == "et" and any(pn.case == "nf" for pn in token.person_names)
+        if token.kind == TOK.ENTITY or (token.kind == TOK.WORD and token.txt[:1].isupper() and not token.val):
+            # A name that BÍN does not have: 'Kökurnar bakar Phil sjálfur'
+            return number == "et"
+        if token.kind != TOK.WORD:
+            return False
+        if token.txt.lower() in self._PERSONAL_PRONOUNS_NF[number]:
+            return True
+        mark = "NF" + number.upper() + "gr"
+        _, entries = BIN.lookup(token.txt)
+        return any(e.ofl in self._GENDERS and e.mark == mark for e in entries)
+
+    def _plural_words(self, subj_nodes: List[SimpleTree]) -> List[SimpleTree]:
+        """Return the words of a subject that make it a plural one: the
+        words in the nominative plural, other than numbers ('Fjörutíu og
+        einn Íslendingur er...'), words whose form is that of the singular
+        as well, and words that have a name after them ('Emin Kadri
+        Eminsson'). If the subject ends with a conjunction and a phrase
+        with a noun, only that phrase is looked at: a verb often agrees
+        with the last of the things that are listed."""
+        last_conj = max((ix for ix, n in enumerate(subj_nodes) if n.text.lower() in self._CONJUNCTIONS), default=-1)
+        if last_conj >= 0 and any(n.tcat in self._NOUNS for n in subj_nodes[last_conj + 1 :]):
+            first = last_conj + 1
+        else:
+            first = 0
+        result: List[SimpleTree] = []
+        for ix in range(first, len(subj_nodes)):
+            n = subj_nodes[ix]
+            if not {"ft", "nf"} <= set(n.all_variants) or n.tcat in self._NUMERALS:
+                continue
+            if ix + 1 < len(subj_nodes) and subj_nodes[ix + 1].tcat in {"entity", "sérnafn", "person"}:
+                continue
+            if n.text.lower() != "fleiri":
+                # ('Fleiri en einn slasaðist': the form is that of the
+                # singular, but the word means more than one)
+                _, entries = BIN.lookup(n.text)
+                if n.tcat in {"lo", "fn"}:
+                    # An adjective or a pronoun, which the parser has made
+                    # agree with its noun: the forms of its gender count
+                    # ('slík' is a singular of the feminine, but a plural
+                    # of the neuter in 'slík atvik')
+                    gender = next((v.upper() for v in n.all_variants if v in self._GENDERS), "")
+                    entries = [e for e in entries if gender in e.mark]
+                if any("NFET" in e.mark for e in entries) or not any("NFFT" in e.mark for e in entries):
+                    continue
+            result.append(n)
+        return result
+
     def VillaÍTölu(self, txt: str, variants: str, node: Node) -> Optional[AnnotationDict]:
         # Sögn á að vera í sömu tölu og frumlag
         children = list(node.enum_child_nodes())
@@ -717,24 +807,84 @@ class ErrorFinder(ParseForestNavigator):
             vp: Optional[SimpleTree] = vptree.first_match("VP >> so")
             if vp is not None:
                 so = vp.first_match("so")
-        # Annotate the verb phrase
-        assert ch1 is not None
-        start, end = self.node_span(ch1)
-        detail: str = f"Nafnliðurinn '{subject}' er í {number} og með honum á því að vera sögn í {number}."
-        origin = subject
         if so is None:
-            return AnnotationDict(
-                text="Sögnin á sennilega að vera í {1} eins og frumlagið '{0}'".format(subject, number),
-                detail=detail,
-                start=start,
-                end=end,
-                original=origin,
-                suggest=None,  # No suggest value available
-            )
-        origin = so.tidy_text
+            # No verb to point at: the parse is not to be relied on
+            return None
+        # Annotate the verb
+        assert ch1 is not None
+        start, _ = self.node_span(ch1)
         sostart, soend = so.span
         end = start + soend
         start = start + sostart
+        if so.text.lower() == "á":
+            # The preposition, far more often than not: '2,9 milljónir dala á mánuði'
+            return None
+        subj_tree = self._simple_tree(cast(Node, ch0))
+        subj_nodes = [] if subj_tree is None else [n for n in subj_tree.descendants if n.is_terminal]
+        if any(n.text.lower() in self._CLAUSE_WORDS for n in subj_nodes):
+            # A clause within the subject ('Mikilvægt að staðreyndir séu sagðar')
+            return None
+        subj_start, _ = self.node_span(cast(Node, ch0))
+        word_before = self._tokens[subj_start - 1].txt.lower() if subj_start > 0 else ""
+        if word_before in self._CASE_PREPOSITIONS:
+            # Not a subject but what a preposition governs: 'Meðal
+            # tónlistarmanna sem komu fram voru Herra Hnetusmjör og Daníel Ágúst'
+            return None
+        if so.text.lower() == "sé" and start > 0 and self._tokens[start - 1].txt.lower() == "þökk":
+            # 'þökk sé öflugu hæðarsvæði'
+            return None
+        _, verb_entries = BIN.lookup(so.text.lower())
+        if "ft" in variants:
+            # The subject is in the plural and the verb in the singular
+            if not self._plural_words(subj_nodes):
+                # No word of the subject is surely in the plural, or none
+                # of its last part: it is singular words joined by 'og', or
+                # ends with one. They may have a verb in the singular
+                # ('Mikil ró og sjálfstraust ríkti', 'Söngkonan og
+                # Íslandsvinurinn Bonnie Tyler er látin', 'þar sem kennarar
+                # og annað fagfólk fær svigrúm'), unless they are two
+                # persons or more ('Ég og þú er vinir')
+                persons = sum(
+                    1
+                    for n in subj_nodes
+                    if n.kind == "PERSON" or (n.tcat == "pfn" and "nf" in n.all_variants)
+                )
+                if persons < 2:
+                    return None
+            if len(subj_nodes) == 1 and self._is_proper_name(subj_nodes[0]):
+                # A name with the form of a plural: 'Samkaup er dótturfélag Dranga'
+                return None
+            if any(e.ofl == "so" and "LHÞT" in e.mark and "NFFT" in e.mark for e in verb_entries):
+                # A participle that goes with the subject, in a sentence
+                # without a verb: 'Skemmdarvargarnir sendir í þrif'
+                return None
+            if subj_nodes[-1].tcat in self._MODIFIERS and any(
+                e.ofl in self._GENDERS and "NFFT" in e.mark for e in verb_entries
+            ):
+                # An adjective and its noun: 'gufubað og heitir pottar'
+                return None
+        else:
+            # The subject is in the singular and the verb in the plural
+            if subj_nodes[-1].text.lower() == "það":
+                # 'Það eru margir á ferðinni'
+                return None
+            if self._may_be_infinitive(so):
+                # The form is that of the infinitive, and that is what it
+                # is, more often than not: after another verb ('hann hafi
+                # viljað rýma til'), with a verb left out ('myndi áhættan
+                # minnka og kostnaður lækka') or in a heading ('Ekki
+                # hræðast að blanda saman áferðum')
+                return None
+        following = [t.txt.lower() for t in self._tokens[end + 1 : end + 3]]
+        if so.lemma == "vera" and following[:1] == ["að"] and following[1:2] and following[1] in self._VERA_AÐ_VERBS:
+            # 'Slíkar auðlindir er að finna á Grænlandi'
+            return None
+        if end + 1 < len(self._tokens) and self._is_nominative_subject(self._tokens[end + 1], so):
+            # The subject follows the verb, and what stands in front of
+            # it is the object: 'Kökurnar bakar Phil sjálfur'
+            return None
+        detail: str = f"Nafnliðurinn '{subject}' er í {number} og með honum á því að vera sögn í {number}."
+        origin = so.tidy_text
         v = set(so.all_variants)
         if "et" in v:
             v -= {"et"}
@@ -773,6 +923,136 @@ class ErrorFinder(ParseForestNavigator):
         # Note: an entry can be in more than one category ('bær,erl')
         return any(mark in m.beyging and not PLACE_NAME_FL.isdisjoint(m.fl.split(",")) for m in meanings)
 
+    # The prepositions that the rule about the case of their noun phrase is
+    # applied to. Adverbs that the grammar has as prepositions too ('upp',
+    # 'út', 'jafnframt') are most often something else where the noun phrase
+    # after them is in another case ('skjóta upp kollinum', 'segja upp störfum').
+    _CASE_PREPOSITIONS = frozenset(
+        (
+            "af", "án", "auk", "á", "ásamt", "eftir", "frá", "fyrir", "gegn", "gegnum", "handa",
+            "hjá", "innan", "í", "kringum", "með", "meðal", "milli", "sökum", "til", "um",
+            "umhverfis", "undan", "undir", "utan", "úr", "vegna", "við", "yfir",
+        )
+    )  # fmt: skip
+    # Verbs with a particle that has the form of a preposition, and an object
+    # in the case that the verb takes: 'búa til síðuna', 'lifa af flóðið'
+    _PARTICLE_VERBS = frozenset((("búa", "til"), ("lifa", "af"), ("taka", "til"), ("leggja", "af")))
+    # The categories of names of persons in BÍN
+    _PERSON_NAME_PARTS = frozenset(("ism", "erm", "föð", "móð", "ætt", "gæl", "ffl", "heö"))
+    # Terminal categories that a simple noun phrase is made of
+    _NP_WORDS = frozenset(("no", "lo", "fn", "pfn", "abfn", "gr", "to", "töl", "tala", "raðnr", "person", "fs", "ao", "eo"))
+
+    @staticmethod
+    def _is_nominative_only(entries: Sequence[Any]) -> bool:
+        """Return True if the BÍN entries of a word are forms in the
+        nominative, and none of them in another case"""
+        cases = {case for e in entries if e.ofl != "so" for case in ("NF", "ÞF", "ÞGF", "EF") if case in e.mark}
+        return cases == {"NF"}
+
+    @staticmethod
+    def _reflexive_pronoun(word: str, case: str) -> Optional[str]:
+        """If the word is a form of the reflexive pronoun 'sig' in the given
+        case when it is written with 'í' for 'ý' ('sýn' for 'sín' after
+        'til'), return it in that spelling"""
+        if "ý" not in word.lower():
+            return None
+        candidate = word.lower().replace("ý", "í")
+        _, entries = BIN.lookup(candidate)
+        if not any(e.ofl == "afn" and e.mark == case.upper() for e in entries):
+            return None
+        return emulate_case(candidate, template=word)
+
+    def _is_sure_preposition_error(self, pp: SimpleTree, obj: SimpleTree, case: str) -> bool:
+        """Return True if a noun phrase that the parser found in the wrong
+        case after a preposition is a clear case of that. The parser comes
+        up with this reading when it finds no other for the sentence, so that
+        much of what it finds in this way is something else: a conjunction
+        ('að Jón hefði fengið greitt'), the particle of a verb ('bjó ég til
+        síðuna'), a verb ('Til stóð að...'), or a name that is not declined
+        ('frá Esja Legal', 'af Steve Jobs')."""
+        preposition = pp.P.text.lower()
+        if preposition.split()[-1] not in self._CASE_PREPOSITIONS:
+            return False
+        nodes = [n for n in obj.descendants if n.is_terminal]
+        if not nodes:
+            return False
+        for n in nodes:
+            if n.tcat not in self._NP_WORDS or n.kind == "PUNCTUATION":
+                # A verb, a conjunction, a clause, a comma or a name that
+                # is not in BÍN: not a simple noun phrase
+                return False
+            if n.kind == "PERSON" and not all(BIN.lookup(part)[1] for part in n.text.split()):
+                # A name of a person that has a part which is not declined
+                return False
+        head = nodes[0]
+        _, entries = BIN.lookup(head.text)
+        if not entries and head.kind != "PERSON":
+            return False
+        if (len(nodes) == 1 or head.tcat == "no") and any(
+            e.ofl == "so" and ("ÞT" in e.mark or "SAGNB" in e.mark or e.mark.endswith("NH")) for e in entries
+        ):
+            # The word, or the first one if it was taken for a noun, may be
+            # a verb in the past tense or the infinitive: 'Til stóð að vísa
+            # honum úr landi', 'tilbúið að hlusta á tilboð'. (The present
+            # tense is seldom what a word after a preposition is: 'sá ekki
+            # til stólar' is not about the verb 'stóla')
+            return False
+        if head.tcat in self._NUMERALS:
+            # The time of day: 'frá fjögur í nótt til átta í fyrramálið'
+            return False
+        if case in head.all_variants:
+            # The first word is in the case of the preposition, so that it
+            # is not the phrase as a whole that is wrong: 'til verndar almenningi'
+            return False
+        if (len(nodes) == 1 and head.tcat == "lo") or nodes[-1].tcat in {"ao", "eo"}:
+            # 'sluppu svo til ómeiddar', 'til viðgerðar þá'
+            return False
+        if head.tcat == "pfn" and "ef" in head.all_variants:
+            # The owner of what comes next: 'í hennar tilviki'
+            return False
+        if head.text[:1].isupper() and head.kind != "PERSON" and any(e.hluti in self._PERSON_NAME_PARTS for e in entries):
+            # A name of a place or a company that is the name of a person
+            # in BÍN, and is declined as such there ('í Atlanta', 'hjá Kalmar')
+            return False
+        p_start, _ = pp.P.span
+        before = [n for n in self._terminal_nodes if n.index is not None and p_start - 4 <= n.index < p_start]
+        if any((n.lemma, preposition) in self._PARTICLE_VERBS for n in before):
+            return False
+        word_before = before[-1].text.lower() if before else ""
+        if preposition == "til":
+            if word_before in {"þangað", "þar", "hingað", "helst"}:
+                # The conjunction ('þeytið þangað til áferðin er eins og
+                # rjómi') or an adverb ('hingað til', 'helst til óvenjulegt')
+                return False
+            if "nf" in head.all_variants and head.lemma != "staður" and any(n.lemma == "vera" for n in before):
+                # 'Það er ekki til einhver réttur tími' (but 'er til staður'
+                # is 'er til staðar')
+                return False
+        if (word_before, preposition) in {("á", "meðal"), ("lengst", "af")}:
+            # Adverbs: 'þar á meðal mörg hundruð erlendir ríkisborgarar',
+            # 'lengst af þó þurrt um landið norðaustanvert'
+            return False
+        if preposition == "við" and {"nf", "ft"} <= set(head.all_variants):
+            # The pronoun: 'jafnvel við kjörnir fulltrúar'
+            return False
+        if preposition == "á" and head.text.lower() == "fætur":
+            # 'hvert erindið á fætur öðru'
+            return False
+        if preposition in {"í", "á"} and head.kind == "PERSON" and " " not in head.text:
+            # A place or a company more likely than a person ('í Atlanta',
+            # 'á Barbara kaffibar'): not to be declined as the name of a person
+            return False
+        _, obj_end = obj.span
+        if obj_end + 1 < len(self._tokens) and self._is_nominative_only(entries):
+            # A noun phrase that can only be in the nominative, with a verb
+            # after it, is the subject of that verb: 'mér finnst heilt yfir
+            # umræðan hafa verið holl'
+            next_word = self._tokens[obj_end + 1].txt.lower()
+            _, next_entries = BIN.lookup(next_word)
+            if next_word == "hafa" or any(e.ofl == "so" and ("FH" in e.mark or "VH" in e.mark) for e in next_entries):
+                return False
+        return True
+
     def VillaFsMeðFallstjórn(self, txt: str, variants: str, node: Node) -> Optional[AnnotationDict]:
         # Forsetningin z á að stýra x-falli en ekki y-falli
         tnode = self._terminal_nodes[node.start]
@@ -786,11 +1066,30 @@ class ErrorFinder(ParseForestNavigator):
         if obj:
             assert pp is not None
             preposition = pp.P.text
+            if not self._is_sure_preposition_error(pp, obj, variants):
+                return None
+            start, end = obj.span
+            if start == end:
+                reflexive = self._reflexive_pronoun(obj.tidy_text, variants)
+                if reflexive:
+                    # 'Hún fór heim til sýn': the reflexive pronoun, not the noun 'sýn'
+                    return AnnotationDict(
+                        text="Á sennilega að vera '{0}'".format(reflexive),
+                        detail=(
+                            "Afturbeygða fornafnið '{0}' er ritað með 'í'. "
+                            "Orðið '{1}', með 'ý', er nafnorð sem merkir sjón eða útsýn.".format(
+                                reflexive.lower(), obj.tidy_text.lower()
+                            )
+                        ),
+                        start=start,
+                        end=end,
+                        original=obj.tidy_text,
+                        suggest=reflexive,
+                    )
             correct_np = self.cast_to_case(variants, obj)
             if correct_np == obj.tidy_text:
                 # Avoid suggesting the original text
                 return None
-            start, end = obj.span
             if start == end and self._is_place_name_in_case(self._tokens[start], variants):
                 # The word is already in the right case, as a place name
                 # and not the person name that it was taken for
