@@ -38,7 +38,7 @@
 
 """
 
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union, cast
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union, cast
 from typing_extensions import Protocol, TypedDict
 
 import re
@@ -264,10 +264,26 @@ class ErrorFinder(ParseForestNavigator):
         self._tokens = sent.tokens
         # Terminal node list
         self._terminal_nodes = sent.terminal_nodes
+        # Token spans of noun phrases that are not parsed as they were meant
+        self._misparsed: List[Tuple[int, int]] = []
 
     def run(self) -> Any:
         """Start navigating the deep tree structure of the sentence"""
-        return super().go(self._sent.deep_tree)
+        result = super().go(self._sent.deep_tree)
+        if self._misparsed:
+            # A noun phrase where a concord error was found by the grammar
+            # but turned down on a closer look has not been parsed as it
+            # was meant. The other errors of that kind which the grammar
+            # found within it are no more to be relied on ('Þessi óvissa
+            # hvað verði um...', parsed as one noun phrase with 'hvað' in
+            # the wrong case).
+            self._ann[:] = [
+                a
+                for a in self._ann
+                if a.code not in {"P_NT_Einkunn", "P_NT_Sambeyging"}
+                or not any(first <= a.start <= last for first, last in self._misparsed)
+            ]
+        return result
 
     @staticmethod
     def node_span(node: Node) -> Tuple[int, int]:
@@ -601,6 +617,139 @@ class ErrorFinder(ParseForestNavigator):
             original=wrong_pronoun,
             suggest=correct_pronoun,
         )
+
+    # The word classes of words that stand with a noun and are inflected as it is
+    _INFLECTED_WITH_NOUN = frozenset(("lo", "fn", "gr", "to", "rt"))
+    # The word classes of a word that is often something else than a noun
+    _NOT_NOUNS = frozenset(("so", "fs", "st", "ao", "pfn", "fn", "nhm", "uh", "to", "rt", "abfn"))
+
+    @staticmethod
+    def _inflections(entries: Iterable[Any]) -> Set[Tuple[str, str, str]]:
+        """The genders, cases and numbers of forms in BÍN, as in its marks"""
+        result: Set[Tuple[str, str, str]] = set()
+        for e in entries:
+            m = re.search(r"(NF|ÞF|ÞGF|EF)(ET|FT)", e.mark)
+            gender = e.ofl.upper() if e.ofl in ("kk", "kvk", "hk") else ""
+            gender = gender or next((p for p in e.mark.split("-") if p in ("KK", "KVK", "HK")), "")
+            if m and gender:
+                result.add((gender, m.group(1), m.group(2)))
+        return result
+
+    def VillaSambeyging(self, txt: str, variants: str, node: Node) -> Optional[AnnotationDict]:
+        # Fornafn í einkunn er ekki í sama kyni, tölu og falli og
+        # nafnorðið, t.d. 'á þessu tímapunkti', 'hin vestræni heimur'.
+        # The rule is in ErrorDetectingGrammar, see checker.py
+        tnode = self._terminal_nodes[node.start]
+        start, end = tnode.span
+        suggest = self._determiner_for_noun(tnode, variants)
+        if not suggest:
+            # Not a concord error after all: the noun phrase is misparsed
+            phrase = tnode.parent
+            self._misparsed.append(phrase.span if phrase is not None else (start, end))
+            return None
+        word = tnode.text
+        noun = self._noun_after(tnode)
+        return AnnotationDict(
+            text="'{0}' á sennilega að vera '{1}', eins og '{2}'".format(word, suggest, noun.text if noun else ""),
+            detail="Fornafn sem stendur með nafnorði er í sama kyni, sömu tölu og sama falli og það.",
+            start=start,
+            end=end,
+            original=word,
+            suggest=suggest,
+        )
+
+    @staticmethod
+    def _noun_after(tnode: SimpleTree) -> Optional[SimpleTree]:
+        """The noun that a pronoun stands in front of, in its noun phrase"""
+        start = tnode.span[0]
+        return next(
+            (
+                ch
+                for ch in (tnode.parent.children if tnode.parent is not None else [])
+                if ch.is_terminal and ch.tcat == "no" and ch.span[0] > start
+            ),
+            None,
+        )
+
+    def _determiner_for_noun(self, tnode: SimpleTree, variants: str) -> str:
+        """The form of a determiner that goes with its noun, where the
+        grammar has found one that does not (VillaSambeyging). An empty
+        string if it is not a concord error on a closer look."""
+        start = tnode.span[0]
+        token = self._tokens[start]
+        word = tnode.text
+        if getattr(token, "error_code", ""):
+            # The word has been corrected, and may be a foreign word that
+            # was made into an Icelandic one ('hinner' > 'hinnar')
+            return ""
+        if word[:1].isupper() and any(t.kind != TOK.PUNCTUATION for t in self._tokens[:start]):
+            # A name, not a pronoun
+            return ""
+        gender, number, case = variants.split("_")
+        wanted = (gender.upper(), case.upper(), number.upper())
+        _, entries = BIN.lookup(word.lower())
+        determiner = self._inflections(e for e in entries if e.ofl in {"fn", "gr"})
+        if not determiner or wanted in determiner:
+            return ""
+        if case == "ef" and not any(c == "EF" for _, c, _ in determiner):
+            # A noun in the genitive belongs to what follows it, more often
+            # than to the pronoun: 'þessar fræðimanna stöður'
+            return ""
+        if start + 1 < len(self._tokens):
+            following = self._tokens[start + 1]
+            if getattr(following, "error_code", ""):
+                return ""
+            _, entries_next = BIN.lookup(following.txt)
+            if following.kind != TOK.WORD or any(e.ofl == "to" for e in entries_next):
+                # A numeral: 'þær hafa skorað báðar þrjú mörk'
+                return ""
+            if determiner & self._inflections(e for e in entries_next if e.ofl in self._INFLECTED_WITH_NOUN):
+                # The next word is an adjective, an ordinal or a pronoun in
+                # the form of this one, although it has been taken for a
+                # noun or for an adjective in another form: 'Karl hinn
+                # áræðni', 'hinn áttunda', 'þessu tvennu'
+                return ""
+        noun = self._noun_after(tnode)
+        if noun is None or noun.text[:1].isupper():
+            # No noun, or a name: 'þessum Matthías'
+            return ""
+        _, entries_noun = BIN.lookup(noun.text)
+        if any(e.ofl in self._NOT_NOUNS for e in entries_noun):
+            # A word that is more often something else than a noun: 'það
+            # vill enginn greiða þá', 'menn taka þessu vel'
+            return ""
+        noun_forms = self._inflections(e for e in entries_noun if e.ofl in self._GENDERS)
+        between = self._tokens[start + 1 : noun.span[0]]
+        if len(between) > 2:
+            return ""
+        for t in between:
+            # Only adjectives and pronouns that go with the noun may stand
+            # between the two: 'hin vestræni heimur', 'báðir þessar keppnir'
+            _, entries_between = BIN.lookup(t.txt)
+            if not entries_between or any(e.ofl not in self._INFLECTED_WITH_NOUN for e in entries_between):
+                return ""
+            if not (noun_forms & self._inflections(entries_between)):
+                return ""
+        if determiner & noun_forms:
+            # The two go together as they stand, in another case or number
+            # than the parse has for them: what is wrong, if anything, is
+            # not their concord ('tóku þessu tækifæri fagnandi', where the
+            # parser expects an object in the accusative)
+            return ""
+        mark = "{0}-{1}{2}".format(*wanted)
+        suggest = next(
+            (
+                v.bmynd
+                for e in entries
+                if e.ofl in {"fn", "gr"}
+                for v in BIN.lookup_variants(word.lower(), e.ofl, (wanted[0], wanted[1] + wanted[2]), lemma=e.ord)
+                if v.mark == mark and v.ord == e.ord
+            ),
+            "",
+        )
+        if not suggest or suggest == word.lower():
+            return ""
+        return emulate_case(suggest, template=word)
 
     def VillaLoEftirNlMeðAndlagi(self, txt: str, variants: str, node: Node) -> Optional[AnnotationDict]:
         # Lýsingarorð með fallstýrðu andlagi, á eftir nafnlið sem það

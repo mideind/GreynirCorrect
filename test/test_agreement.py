@@ -72,6 +72,14 @@ def test_complement_agrees_with_subject(api: reynir_correct.GreynirCorrectAPI) -
         ("Mýrdalsjökull er áfram skilgreint sem hættusvæði.", "skilgreint", "skilgreindur"),
         ("Björgunarsveitir voru kallað út til aðstoðar.", "kallað", "kallaðar"),
         ("Nokkrir mælikvarðar eru svo notaðar til að meta þetta.", "notaðar", "notaðir"),
+        # A noun of quantity with a verb in its own number: the complement follows it
+        ("Fjöldi kvenna var neyddar í þrælkun.", "neyddar", "neyddur"),
+        # In a relative clause
+        (
+            "Þetta kemur fram í fjárhagsupplýsingum flokksins sem birt eru á vef Ríkisendurskoðunar.",
+            "birt",
+            "birtar",
+        ),
     ]:
         assert corrections(api, sentence, "P_PRED_AGREEMENT") == [(original, suggest)], sentence
 
@@ -92,13 +100,15 @@ def test_complement_that_agrees(api: reynir_correct.GreynirCorrectAPI) -> None:
         "Hann var ítrekað kærður til lögreglu.",  # an adverb
         "Þingið er í raun frekar valdalaust.",
         "Fjöldi kvenna var neyddur í þrælkun.",
-        "Fjöldi kvenna var neyddar í þrælkun.",  # the number of what is counted
         "Hagstofan gaf út spá og er ráðgert að gefa út næstu spá í nóvember.",  # no subject
         "Honum var sleppt að lokinni yfirheyrslu.",
         "Í dag eru margir þakklátir fyrir þau.",
-        "Kólumbía voru frábærir á mótinu.",  # a team
+        # A team: the verb is annotated ('voru' > 'var'), and the complement
+        # would follow it, but the gender of a name is not to be relied on
+        "Kólumbía voru frábærir á mótinu.",
     ]:
         assert corrections(api, sentence, "P_PRED_AGREEMENT") == [], sentence
+    assert corrections(api, "Kólumbía voru frábærir á mótinu.", "P_NT_ÍTölu") == [("voru", "var")]
 
 
 def test_two_persons_have_verb_in_plural(api: reynir_correct.GreynirCorrectAPI) -> None:
@@ -117,9 +127,28 @@ def test_two_persons_have_verb_in_plural(api: reynir_correct.GreynirCorrectAPI) 
         "Jón og Gunna fóru heim.",
         "Jón og Gunna fara heim.",
         "Sigurður og Anna keyptu hús.",
-        "Mikil ró og friður ríkti í salnum.",  # not persons: the singular is allowed
+        "Mikil ró og friður ríkti í salnum.",  # not persons: a warning only, see below
         "Jón og Guðrúnu sá Pétur í gær.",  # an object
     ]:
+        assert corrections(api, sentence, "P_NT_ÍTölu") == [], sentence
+
+
+def test_two_nouns_have_verb_in_plural(api: reynir_correct.GreynirCorrectAPI) -> None:
+    """Two nouns in the singular joined by 'og' may have a verb in the
+    singular where they are thought of as one, but the plural is the rule:
+    a warning, with the plural as a suggestion"""
+    for sentence, original, suggest in [
+        ("Mikil ró og friður ríkti í salnum.", "ríkti", "ríktu"),
+        ("Hungur og þorsti þjakaði þá.", "þjakaði", "þjökuðu"),
+    ]:
+        assert corrections(api, sentence, "P_NT_ÍTölu/w") == [(original, suggest)], sentence
+    for sentence in [
+        "Mikil ró og friður ríktu í salnum.",
+        # The two may be one and the same
+        "Stofnandi og forstjóri félagsins er ánægður með árangurinn.",
+        "Söngkonan og Íslandsvinurinn Bonnie Tyler er látin.",
+    ]:
+        assert corrections(api, sentence, "P_NT_ÍTölu/w") == [], sentence
         assert corrections(api, sentence, "P_NT_ÍTölu") == [], sentence
 
 
@@ -153,23 +182,30 @@ def test_verb_with_manns(api: reynir_correct.GreynirCorrectAPI) -> None:
 
 def test_determiner_in_form_of_noun(api: reynir_correct.GreynirCorrectAPI) -> None:
     """A determiner in front of a noun is in its gender, number and case.
-    The sentence has no parse as it stands, and is annotated with the form
-    of the determiner that gives it one, not as a sentence without a parse."""
+    An error rule of the grammar (VillaSambeyging, in ErrorDetectingGrammar)
+    gives such a sentence a parse, so that it is annotated with the right
+    form of the determiner, not as a sentence without a parse."""
     for sentence, original, suggest in [
         ("Hin vestræni heimur er í haldreipum.", "Hin", "Hinn"),
         ("Þingið hefur samt í raun enginn völd.", "enginn", "engin"),
         ("Þessari hljómsveitir tóku sinn innblástur frá Blink.", "Þessari", "Þessar"),
         ("Á þessu tímapunkti áttaði hún sig.", "þessu", "þessum"),
         ("Hann kom með kenningu um miðja þessu öld.", "þessu", "þessa"),
+        ("Við erum að horfa á báðir þessar keppnir.", "báðir", "báðar"),
+        ("Gísli náði þessum myndbandinu í kvöld.", "þessum", "þessu"),
     ]:
-        assert corrections(api, sentence, "P_CONCORD") == [(original, suggest)], sentence
+        assert corrections(api, sentence, "P_NT_Sambeyging") == [(original, suggest)], sentence
         assert corrections(api, sentence, "E001") == [], sentence
     for sentence in [
         "Þessir menn eru góðir.",
         "Ég sá þessa menn í gær.",
+        "Hann gaf þessum bækur.",  # two noun phrases
+        "Hún sagði engum sannleikann.",
+        "Þær skoruðu báðar mörk í leiknum.",
+        "Þær hafa skorað báðar þrjú mörk fyrir liðið.",
         "Sprengistjórinn segir þetta mistök.",  # 'þetta' stands on its own
         "Karl hinn áræðni birtist þá aftur með her.",  # an adjective, not the noun 'áræðni'
         "Til viðbótar þessu tvennu koma svo trúarljóð hins kristna safnaðar.",
         "Pílagrímsathafnir hefjast hinn áttunda og ljúka tólfta eða þrettánda dag.",
     ]:
-        assert corrections(api, sentence, "P_CONCORD") == [], sentence
+        assert corrections(api, sentence, "P_NT_Sambeyging") == [], sentence

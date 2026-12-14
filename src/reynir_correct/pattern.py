@@ -430,18 +430,16 @@ class PatternMatcher:
     def get_wordform(word: str, lemma: str, cat: str, variants: Iterable[str]) -> str:
         """Get correct wordform from BinPackage,
         given a set of variants"""
-        realvars: Union[Set[str], Iterable[str]]
-        variants = set(variants)
+        requested: Set[str] = set(variants)
+        realvars: Set[str] = set(requested)
         if cat == "so":
             # Get rid of irrelevant variants for verbs
-            realvars = set(variants) - SKIPVARS
+            realvars -= SKIPVARS
             if "lhþt" not in realvars:
                 # No need for cases if this is not LHÞT
                 realvars -= ALL_CASES
-        else:
-            realvars = variants
         wordforms = BIN.lookup_variants(word, cat, tuple(realvars), lemma=lemma)
-        if cat == "so" and "op" not in variants:
+        if cat == "so" and "op" not in requested:
             # The forms of impersonal use, which do not change by person and
             # number ('þeim fór fram'), are not what is asked for
             wordforms = [w for w in wordforms if not w.mark.startswith("OP-")] or wordforms
@@ -1524,7 +1522,7 @@ class PatternMatcher:
             "heyra",
             "kunna",
             "langa",
-                        "meina",
+            "meina",
             "muna",
             "nenna",
             "óttast",
@@ -2752,8 +2750,6 @@ class PatternMatcher:
         if any(ch.is_terminal and ch.tcat in {"töl", "to", "tala"} for ch in subj.children):
             # 'Þrjú prósent eru óákveðin'
             return
-        if head.tcat == "no" and head.lemma.split("-")[-1] in QUANTITY_NOUNS:
-            return
         if " " in head.text or any(c.isdigit() or c == "%" for c in head.text):
             # An amount or a percentage: '88% stofnsins', 'átján milljónir króna'
             return
@@ -2766,7 +2762,11 @@ class PatternMatcher:
         if not readings:
             return
         # The finite verb is in the number of the subject; if it is not,
-        # the fault is not that of the complement alone
+        # the fault is not that of the complement alone. That is also so
+        # where a noun of quantity has a verb in the number of what it
+        # counts ('mestur hluti innréttinganna eru nútímalegar'); with a
+        # verb in its own number, the complement is to follow it ('fjöldi
+        # kvenna var neyddar' > 'neyddur')
         finite = min(verbs, key=lambda v: v.index or 0)
         finite_number = next((BIN_NUMBERS[n] for n in ("et", "ft") if n in finite.all_variants), "")
         if finite_number and all(number != finite_number for _, number in readings):
@@ -3048,6 +3048,76 @@ class PatternMatcher:
                 ),
                 original=so.text,
                 suggest=emulate_case(suggest, template=so.text),
+            )
+        )
+
+    def number_with_nouns(self, match: SimpleTree) -> None:
+        """Two nouns in the singular joined by 'og' are the subject of a
+        verb in the singular: 'Mikil ró og friður ríkti í salnum'. This is
+        common where the two are thought of as one, but the plural is the
+        rule ('ríktu'), so a warning is given with the plural as a
+        suggestion. Not given where the two may well be one and the same
+        ('stofnandi og forstjóri félagsins er...', 'söngkonan og
+        Íslandsvinurinn Bonnie Tyler er...'): for nouns of the same gender,
+        with a name in the subject or with a complement that follows the verb."""
+        subj = next((ch for ch in match.children if ch.match_tag("NP-SUBJ")), None)
+        vp = next((ch for ch in match.children if ch.match_tag("VP") and not ch.is_terminal), None)
+        if subj is None or vp is None or subj.span[0] > vp.span[0]:
+            return
+        nouns: List[SimpleTree] = []
+        conjunctions = 0
+        for ch in subj.children:
+            if ch.is_terminal:
+                variants = set(ch.all_variants)
+                if ch.tcat == "no" and {"nf", "et"} <= variants:
+                    if len(nouns) != conjunctions:
+                        return
+                    nouns.append(ch)
+                elif ch.tcat not in {"lo", "fn", "gr", "eo"} or "ft" in variants:
+                    return
+            elif ch.tag == "C" and ch.text.lower() == "og":
+                conjunctions += 1
+            elif not ch.match_tag("NP-POSS") or any(not c.is_terminal or c.tcat != "no" for c in ch.children):
+                return
+        if len(nouns) != 2 or conjunctions != 1:
+            return
+        if any(n.text[:1].isupper() and n.index != 0 for n in nouns):
+            return
+        genders = [next((g for g in GENDERS if g in n.all_variants or n.cat == g), "") for n in nouns]
+        if not all(genders) or genders[0] == genders[1]:
+            return
+        if any(ch.match_tag("NP-PRD") for ch in vp.children):
+            return
+        so = next(
+            (
+                leaf
+                for ch in vp.children
+                if ch.match_tag("VP") and not ch.is_terminal
+                for leaf in ch.descendants
+                if leaf.is_terminal and leaf.tcat == "so"
+            ),
+            None,
+        )
+        if so is None or so.index is None or so.index != subj.span[1] + 1:
+            return
+        # 'hefur' is a form of 'hefja' as well, but hardly ever in a text
+        word = so.text.lower()
+        suggest = self.plural_of_verb(word, "hafa", "3P") or self.plural_of_verb(word, so.lemma, "3P")
+        if not suggest or suggest == word:
+            return
+        self._ann.append(
+            Annotation(
+                start=so.index,
+                end=so.index,
+                code="P_NT_ÍTölu",
+                text="Sögnin ætti fremur að vera í fleirtölu, þ.e. '{0}'".format(suggest),
+                detail=(
+                    "Frumlagið '{0}' er tvö nafnorð tengd með 'og', og með því er sögn að jafnaði "
+                    "í fleirtölu, þótt eintala sé algeng þegar orðin eru hugsuð sem ein heild.".format(subj.tidy_text)
+                ),
+                original=so.text,
+                suggest=emulate_case(suggest, template=so.text),
+                is_warning=True,
             )
         )
 
@@ -4157,7 +4227,10 @@ class PatternMatcher:
                 None,
             )
         )
-        # A subject that the parser takes for an object in front of the verb
+        # A subject that the parser takes for an object in front of the
+        # verb, since the verb is in the number of the noun after it:
+        # 'Hækkun skatta hafa mikil áhrif' > 'hefur',
+        # 'Nýjar reglur tekur gildi í dag' > 'taka'
         self.add_pattern(
             (
                 "",  # No trigger lemma: applies to all sentences
@@ -4166,7 +4239,8 @@ class PatternMatcher:
                 None,
             )
         )
-        # Two persons are the subject of a verb in the plural
+        # Two persons joined by 'og' with a verb in the singular:
+        # 'Jón og Gunna fór heim' > 'fóru', 'Ég og þú fór heim' > 'fórum'
         self.add_pattern(
             (
                 "og",  # Trigger lemma for this pattern
@@ -4175,6 +4249,9 @@ class PatternMatcher:
                 None,
             )
         )
+        # ...where the parser takes the two for an object in front of the
+        # verb, and what follows the verb for its subject:
+        # 'Sigurður og Anna keypti hús' > 'keyptu'
         self.add_pattern(
             (
                 "og",  # Trigger lemma for this pattern
@@ -4183,7 +4260,21 @@ class PatternMatcher:
                 None,
             )
         )
-        # The complement of 'vera' and 'verða' agrees with the subject
+        # Two nouns in the singular joined by 'og' with a verb in the
+        # singular (a warning): 'Mikil ró og friður ríkti í salnum' > 'ríktu'
+        self.add_pattern(
+            (
+                "og",  # Trigger lemma for this pattern
+                "IP > { NP-SUBJ > { C } VP }",
+                lambda match: self.number_with_nouns(match),
+                None,
+            )
+        )
+        # An adjective or a participle with 'vera' or 'verða' that is not
+        # in the gender and number of the subject of the clause:
+        # 'Stefnan var tekinn á háskólann' > 'tekin',
+        # 'Kosningar voru haldnir í maí' > 'haldnar',
+        # 'Fjöldi kvenna var neyddar í þrælkun' > 'neyddur'
         self.add_pattern(
             (
                 COPULAS,  # Trigger lemmas for this pattern
@@ -4192,6 +4283,9 @@ class PatternMatcher:
                 None,
             )
         )
+        # ...or of the noun that a relative clause is about:
+        # 'í fjárhagsupplýsingum flokksins sem birt eru á vefnum' > 'birtar',
+        # 'göngin sem grafinn hafa verið' > 'grafin'
         self.add_pattern(
             (
                 COPULAS,  # Trigger lemmas for this pattern

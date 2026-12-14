@@ -90,3 +90,20 @@ def test_error_grammar_loads():
         # Every nonterminal that is referenced must have productions;
         # this is what fails with an unpatched GreynirEngine 3.9.0
         assert nt in grammar.nt_dict
+
+
+def test_own_error_rules_appended():
+    """GreynirCorrect's own error rules are appended to the grammar text,
+    one line of text in each item"""
+    grammar = _lines("/pers = p1 p2 p3 sp\n" "Einkunn/tala/fall/kyn →\n" "    Fornafn/tala/fall/kyn\n")
+    own = ErrorDetectingGrammar._own_lines(grammar)
+    assert "    > VillaSambeyging/kyn/tala/fall\n" in own
+    assert "$tag(error) VillaSambeyging/kyn/tala/fall\n" in own
+    assert all(line.count("\n") == 1 and line.endswith("\n") for line in own)
+
+
+def test_own_error_rules_not_appended_when_engine_defines_them():
+    """A rule that the grammar file defines itself is not appended"""
+    grammar = _lines("VillaSambeyging_kk_et/fall → FornafnÓsambeygt_kk_ft\n")
+    assert ErrorDetectingGrammar._own_lines(grammar) == []
+

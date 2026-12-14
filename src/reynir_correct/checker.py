@@ -57,7 +57,7 @@ import os
 import importlib.util
 from importlib.abc import Loader
 from importlib.machinery import ModuleSpec
-from threading import Lock, local
+from threading import Lock
 from types import ModuleType
 
 from islenska.basics import Ksnid
@@ -75,7 +75,6 @@ from tokenizer import Abbreviations, BIN_Tuple, Tok
 
 from .settings import Settings
 from .annotation import Annotation
-from .concord import determiner_forms
 from .errfinder import ErrorDetectionToken, ErrorFinder
 from .errtokenizer import CorrectionPipeline, CorrectToken, settings_or_default
 from .pattern import PatternMatcher
@@ -131,6 +130,76 @@ class ErrorDetectingGrammar(BIN_Grammar):
         "    Frumlag_sp_ft/kyn BeygingarliðurMegin_et_sp/kyn",
     }
 
+    # Error rules of GreynirCorrect's own, added to those that the grammar
+    # file has within $if(include_errors). Each is appended to the grammar
+    # text unless the file defines the nonterminal itself, so that a rule
+    # can be moved to the file without a change here.
+    _OWN_PRODUCTIONS: Mapping[str, str] = {
+        # A determiner that is not in the gender, number and case of the
+        # noun that it stands with: 'á þessu tímapunkti', 'hin vestræni
+        # heimur', 'enginn völd'. The grammar file has VillaEinkunn for a
+        # pronoun that differs from its noun in case only ('þessum mann');
+        # this rule is for one that differs in gender or in number, and
+        # may differ in case as well. It is for a few determiners only,
+        # in any form but those that stand on their own
+        # more often than not: the nominative and accusative of the neuter
+        # ('þetta eru mistök', 'ekkert', 'nokkuð', 'bæði'). Other pronouns,
+        # adjectives and numerals stand on their own too often ('hann gaf
+        # mörgum bækur', 'flestir leikaranna'), and with them it is as
+        # often the noun that is wrong ('sólríkur pall').
+        "VillaSambeyging": """
+Einkunn/tala/fall/kyn →
+    > VillaSambeyging/kyn/tala/fall
+
+# Fornafnið er í öðru kyni en nafnorðið, í hvaða tölu og falli sem er
+VillaSambeyging_kk/tala/fall →
+    FornafnÓsambeygt_kvk_et | FornafnÓsambeygt_kvk_ft | FornafnÓsambeygt_hk_et | FornafnÓsambeygt_hk_ft
+
+VillaSambeyging_kvk/tala/fall →
+    FornafnÓsambeygt_kk_et | FornafnÓsambeygt_kk_ft | FornafnÓsambeygt_hk_et | FornafnÓsambeygt_hk_ft
+
+VillaSambeyging_hk/tala/fall →
+    FornafnÓsambeygt_kk_et | FornafnÓsambeygt_kk_ft | FornafnÓsambeygt_kvk_et | FornafnÓsambeygt_kvk_ft
+
+# Fornafnið er í sama kyni og nafnorðið en í annarri tölu
+VillaSambeyging_kk_et/fall → FornafnÓsambeygt_kk_ft
+VillaSambeyging_kk_ft/fall → FornafnÓsambeygt_kk_et
+VillaSambeyging_kvk_et/fall → FornafnÓsambeygt_kvk_ft
+VillaSambeyging_kvk_ft/fall → FornafnÓsambeygt_kvk_et
+VillaSambeyging_hk_et/fall → FornafnÓsambeygt_hk_ft
+VillaSambeyging_hk_ft/fall → FornafnÓsambeygt_hk_et
+
+FornafnÓsambeygt_kk/tala →
+    'þessi:fn'_kk/tala
+    | 'hinn:fn'_kk/tala
+    | 'enginn:fn'_kk/tala
+    | 'nokkur:fn'_kk/tala
+
+FornafnÓsambeygt_kvk/tala →
+    'þessi:fn'_kvk/tala
+    | 'hinn:fn'_kvk/tala
+    | 'enginn:fn'_kvk/tala
+    | 'nokkur:fn'_kvk/tala
+
+FornafnÓsambeygt_hk/tala →
+    'þessi:fn'_hk_þgf/tala
+    | 'þessi:fn'_hk_ef/tala
+    | 'hinn:fn'_hk_þgf/tala
+    | 'hinn:fn'_hk_ef/tala
+    | 'enginn:fn'_hk_þgf/tala
+    | 'enginn:fn'_hk_ef/tala
+    | 'nokkur:fn'_hk_þgf/tala
+    | 'nokkur:fn'_hk_ef/tala
+
+FornafnÓsambeygt_kk_ft → 'báðir:fn'_kk_ft
+FornafnÓsambeygt_kvk_ft → 'báðir:fn'_kvk_ft
+FornafnÓsambeygt_hk_ft → 'báðir:fn'_hk_ft_þgf | 'báðir:fn'_hk_ft_ef
+
+$tag(error) VillaSambeyging/kyn/tala/fall
+$score(-999) VillaSambeyging/kyn/tala/fall
+""",
+    }
+
     def __init__(self) -> None:
         super().__init__()
         # Enable the 'include_errors' condition
@@ -161,18 +230,35 @@ class ErrorDetectingGrammar(BIN_Grammar):
             if name not in defined
         ]
 
+    @classmethod
+    def _own_lines(cls, lines: List[str]) -> List[str]:
+        """Return the lines of GreynirCorrect's own error rules, for
+        those that the given grammar text does not define itself"""
+        defined: set[str] = set()
+        for s in lines:
+            s = s.split("#", 1)[0].rstrip()
+            if s and not s[0].isspace() and "→" in s:
+                # The name of the nonterminal, without its variants
+                defined.add(s.split("→", 1)[0].strip().split("/", 1)[0].split("_", 1)[0])
+        return [
+            line + "\n"
+            for name, production in cls._OWN_PRODUCTIONS.items()
+            if name not in defined
+            for line in production.splitlines()
+        ]
+
     def read(
         self, fname: str, verbose: bool = False, binary_fname: Optional[str] = None
     ) -> None:
-        """Read the grammar from a text file, appending fallback
-        productions for nonterminals that the file references but
-        does not define"""
+        """Read the grammar from a text file, appending GreynirCorrect's
+        own error rules, and fallback productions for nonterminals that
+        the file references but does not define"""
         try:
             with open(fname, "r", encoding="utf-8") as inp:
                 lines = inp.readlines()
         except (IOError, OSError):
             raise GrammarError("Unable to open or read grammar file", fname, 0)
-        lines.extend(self._fallback_lines(lines))
+        lines.extend(self._fallback_lines(lines) + self._own_lines(lines))
         self.read_from_generator(fname, iter(lines), verbose, binary_fname)
 
 
@@ -255,8 +341,6 @@ class GreynirCorrect(Greynir):
     _parser: Optional[ErrorDetectingParser] = None
     _reducer: Optional[Reducer] = None
     _lock = Lock()
-    # Set in a thread while it parses a sentence anew with a word replaced
-    _state = local()
 
     def __init__(
         self,
@@ -523,10 +607,6 @@ class GreynirCorrect(Greynir):
             )
             ann.append(a)
 
-        elif not parsed and (concord := self.concord_annotation(sent)) is not None:
-            # The sentence has a parse when a determiner is put in the form
-            # of its noun: point at that, not at the sentence as a whole
-            ann.append(concord)
         elif not parsed:
             # If the sentence couldn't be parsed,
             # put an annotation on it as a whole.
@@ -584,53 +664,10 @@ class GreynirCorrect(Greynir):
                 i += 1
         return ann
 
-    def concord_annotation(self, sent: Sentence) -> Optional[Annotation]:
-        """For a sentence without a parse: if it has a determiner that does
-        not go with its noun ('þessu mönnum'), and the sentence has a parse
-        with the determiner in a form that does, return an annotation that
-        suggests that form. With more forms than one, the one that gives
-        the best parse is suggested."""
-        tokens = sent.tokens
-        for index, noun_index, forms in determiner_forms(tokens):
-            original = tokens[index].txt
-            best: Optional[Tuple[int, str]] = None
-            for form in forms:
-                if original[:1].isupper():
-                    form = form.capitalize()
-                words = [form if ix == index else t.txt for ix, t in enumerate(tokens) if t.txt]
-                self._state.reparsing = True
-                try:
-                    fixed = self.parse_single(correct_spaces(" ".join(words)))
-                finally:
-                    self._state.reparsing = False
-                if fixed is None or fixed.tree is None:
-                    continue
-                score = fixed.score or 0
-                if best is None or score > best[0]:
-                    best = (score, form)
-            if best is not None:
-                suggest = best[1]
-                return Annotation(
-                    start=index,
-                    end=index,
-                    code="P_CONCORD",
-                    text="'{0}' á sennilega að vera '{1}', eins og '{2}'".format(
-                        original, suggest, tokens[noun_index].txt
-                    ),
-                    detail="Fornafn sem stendur með nafnorði er í sama kyni, sömu tölu og sama falli og það.",
-                    original=original,
-                    suggest=suggest,
-                )
-        return None
-
     def create_sentence(self, job: Job, s: TokenList) -> AnnotatedSentence:
         """Create a fresh sentence object and annotate it
         before returning it to the client"""
         sent = AnnotatedSentence(job, s)
-        if getattr(self._state, "reparsing", False):
-            # A sentence that is parsed anew to try a correction: only
-            # the parse is of interest
-            return sent
         # Add spelling and grammar annotations to the sentence
         sent.annotations = self.annotate(sent)
         return sent
