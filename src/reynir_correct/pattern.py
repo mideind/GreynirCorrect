@@ -174,6 +174,25 @@ TIME_NOUNS = frozenset(
     )
 )
 
+# Nouns that 'um' is an adverb with, in the sense of 'approximately', besides
+# the nouns of quantity and time: 'Þetta er um metri á breidd', 'Um hálftími
+# var eftir', 'Þetta var um klukkan sjö'. A compound counts as its last part.
+APPROXIMATED_NOUNS = (
+    QUANTITY_NOUNS
+    | TIME_NOUNS
+    | frozenset(
+        (
+            "áttungur", "bolli", "desilítri", "faðmur", "fermetri", "fimmtungur", "hálftími", "hektari",
+            "helft", "kílómetri", "klukka", "klukkustund", "klukkutími", "króna", "lítri", "metri",
+            "milljarður", "millimetri", "míla", "poki", "sekúnda", "sentimetri", "sjöttungur",
+            "skammtur", "sólarhringur", "tylft", "þumlungur",
+        )
+    )
+)  # fmt: skip
+
+# Pronouns that begin an indirect question: 'Deilt er um hver réttur þeirra er'
+INTERROGATIVE_PRONOUNS = frozenset(("hver", "hvor", "hvaða", "hvílíkur"))
+
 # Verbs and other words that introduce reported speech. Within reported
 # speech, the subjunctive is used in subclauses of every kind ('Hann segir að
 # þeir sem komi fái kaffi', 'Hún telur að ef veðrið verði gott mæti margir')
@@ -2179,6 +2198,135 @@ class PatternMatcher:
                 suggest=suggest,
             )
         )
+
+    def um_case(self, match: SimpleTree) -> None:
+        """'um' with a noun phrase in the nominative, where the parser has read
+        'um' as an adverb and the noun phrase as a complement or a subject:
+        'Bókin er um hestur', like 'Þetta er um helmingur'. As with 'vegna',
+        above, that reading wins over the grammar rule for a preposition with
+        a wrong case. The adverb means 'approximately', and is an error with
+        anything but a quantity."""
+        if not match.is_terminal or match.text.lower() != "um" or match.tcat not in ("eo", "ao", "fs"):
+            return
+        phrase = match.parent
+        if phrase is not None and match.tcat == "fs":
+            # The grammar rule did find the error, but VillaFsMeðFallstjórn()
+            # gives it for a simple noun phrase only, and not for
+            # 'Ég veit um maður sem getur þetta'
+            phrase = phrase.parent
+        if phrase is None:
+            return
+        limit = phrase.span[1]
+        # The words of the noun phrase, up to and including the noun, and
+        # those of a second one that is joined to it: 'um hestur og hundur'
+        words: List[SimpleTree] = []
+        pending: List[SimpleTree] = []
+        last = match.span[1]
+        for t in self._terminal_nodes:
+            if t.span[0] <= match.span[1]:
+                continue
+            if t.span[0] != last + 1 or t.span[1] > limit:
+                break
+            last = t.span[1]
+            pending.append(t)
+            if t.tcat in ("no", "person"):
+                if not self._is_nominative_after_um(t):
+                    break
+                words.extend(pending)
+                pending = []
+            elif t.tcat in ("lo", "fn"):
+                if "nf" not in t.all_variants or t.lemma in INTERROGATIVE_PRONOUNS:
+                    break
+                if t.lemma == "hálfur" or t.lemma.endswith("faldur"):
+                    # A quantity: 'um hálfur milljarður', 'um tvöföld landsframleiðsla'
+                    break
+            elif not (words and len(pending) == 1 and t.text.lower() in ("og", "eða")):
+                break
+        if not words or words[0].text.lower() == "leið":
+            # 'um leið' is an adverb: 'og um leið skemmtileg áminning'
+            return
+        start, end = words[0].span[0], words[-1].span[1]
+        before = next((t for t in reversed(self._terminal_nodes) if t.span[1] < match.span[0]), None)
+        after = next((t for t in self._terminal_nodes if t.span[0] > end), None)
+        if after is not None and after.span[0] == end + 1:
+            if after.text.lower() == "af":
+                # A measure: 'um bolli af hveiti'
+                return
+            if (
+                after.tcat == "so"
+                and not {"fh", "vh"}.isdisjoint(after.all_variants)
+                and (before is None or before.tcat != "no")
+            ):
+                # The subject of the verb, after a clause that ends with 'um':
+                # 'Reglurnar kveða á um munurinn megi ekki vera meiri'. (After
+                # a noun, 'um' goes with that: 'Tillagan um aðildarumsóknin var felld')
+                return
+            if (
+                start == end
+                and after.tcat in ("no", "lo", "fn", "pfn", "person", "so")
+                and "ef" not in after.all_variants
+                and any(m.ofl == "so" and "NH" in m.mark for m in BIN.lookup(words[0].text.lower())[1])
+            ):
+                # An infinitive with its object, where 'að' is missing:
+                # 'Ákvörðun um veita leyfi'
+                return
+        if any(a.start <= end and start <= a.end for a in self._ann):
+            # The grammar rule has found the error
+            return
+        original = self.span_text(start, end)
+        # An adjective is weak with a definite noun or after a demonstrative pronoun
+        weak = any("gr" in t.all_variants for t in words if t.tcat == "no") or any(
+            t.tcat == "fn" and t.lemma in ("sá", "þessi", "hinn") for t in words
+        )
+        forms: List[str] = []
+        for t in words:
+            form = ""
+            if t.tcat == "lo":
+                agreement = tuple(v for v in t.all_variants if v in ("et", "ft", "kk", "kvk", "hk"))
+                if not {"mst", "est", "esb", "evb"} & set(t.all_variants):
+                    form = self.get_wordform(
+                        t.text.lower(), t.lemma, "lo", ("þf", "fvb" if weak else "fsb") + agreement
+                    )
+            forms.append(form or t.accusative or t.text)
+        suggest = correct_spaces(" ".join(forms))
+        if suggest == original:
+            return
+        self._ann.append(
+            Annotation(
+                start=start,
+                end=end,
+                # The same code as for the grammar rule VillaFsMeðFallstjórn
+                code="P_NT_FsMeðFallstjórn",
+                text=f"Á sennilega að vera '{suggest}'",
+                detail="Forsetningin 'um' stýrir þolfalli.",
+                original=original,
+                suggest=suggest,
+            )
+        )
+
+    @staticmethod
+    def _is_nominative_after_um(noun: SimpleTree) -> bool:
+        """Return True if a noun after 'um' can only be in the nominative,
+        and is not one that 'um' is used with in the sense of 'approximately'"""
+        if "nf" not in noun.all_variants:
+            return False
+        if noun.lemma.split("-")[-1] in APPROXIMATED_NOUNS:
+            return False
+        for part in noun.text.split():
+            _, meanings = BIN.lookup(part)
+            if any("-" in m.ord for m in meanings):
+                # A compound that is not in BÍN, and may have been divided in
+                # the wrong place ('titilhug-arfar'): go by the longest
+                # last part that is in BÍN ('hugarfar')
+                for i in range(1, len(part) - 2):
+                    _, known = BIN.lookup(part[i:])
+                    if known and not any("-" in m.ord for m in known):
+                        meanings = known
+                        break
+            if not meanings or any("ÞF" in m.mark or m.ofl in ("ao", "fs", "to", "töl") for m in meanings):
+                # Not a known word, or it can be something else than a nominative
+                return False
+        return True
 
     @staticmethod
     def conjunction_words(clause: SimpleTree) -> List[str]:
@@ -4608,6 +4756,15 @@ class PatternMatcher:
                 "vegna",  # Trigger lemma for this pattern
                 "'vegna'",
                 lambda match: self.vegna_case(match),
+                None,
+            )
+        )
+        # 'um' + the nominative, read as an adverb: 'Bókin er um hestur'
+        self.add_pattern(
+            (
+                "um",  # Trigger lemma for this pattern
+                "'um'",
+                lambda match: self.um_case(match),
                 None,
             )
         )

@@ -1490,6 +1490,56 @@ def test_vegna_case(verbose=False):
         check_sentence(api, s, [])
 
 
+def test_um_case(verbose=False):
+    # 'um' governs the accusative. With the nominative after it, the reading
+    # of 'um' as an adverb ('approximately') used to win over the error rule
+    # (issue #81); these are annotated by PatternMatcher.um_case()
+    for s, start, end, suggest in (
+        ("Bókin er um hestur.", 3, 3, "hest"),
+        ("Bókin er um hestar.", 3, 3, "hesta"),
+        ("Hann talaði um hestur.", 3, 3, "hest"),
+        ("Bókin er um Sigurður.", 3, 3, "Sigurð"),
+        ("Bókin er um gamall hestur.", 3, 4, "gamlan hest"),
+        ("Bókin er um gamli hesturinn.", 3, 4, "gamla hestinn"),
+        ("Bókin er um þessi hestur.", 3, 4, "þennan hest"),
+        ("Sagan er um lítil stelpa sem týndist.", 3, 4, "litla stelpu"),
+        ("Bókin er um hestur og hundur.", 3, 5, "hest og hund"),
+        ("Hér er um misskilningur að ræða.", 3, 3, "misskilning"),
+        ("Tillagan um aðildarumsóknin hlýtur brautargengi.", 2, 2, "aðildarumsóknina"),
+        # The grammar rule finds these, but gives only simple noun phrases
+        ("Ég veit um maður sem getur þetta.", 3, 3, "mann"),
+        ("Ég las bók um hestur og hundur.", 4, 6, "hest og hund"),
+    ):
+        check_sentence(api, s, [(start, end, "P_NT_FsMeðFallstjórn")])
+        a = api.correct(s).sentences[0].annotations[0]
+        assert a.suggest == suggest
+        assert a.detail == "Forsetningin 'um' stýrir þolfalli."
+    for s in (
+        "Bókin er um hest.",
+        "Bókin er um Jón Sigurðsson.",
+        # The adverb, with a quantity
+        "Þetta er um helmingur.",
+        "Um þriðjungur landsins er þakinn skógi.",
+        "Um hálftími var eftir.",
+        "Það er um metri á breidd.",
+        "Það er um hálfur milljarður króna.",
+        "Það er um vika síðan.",
+        "Í þetta fer um bolli af hveiti.",
+        "Þetta er um tvöföld landsframleiðsla.",
+        "Það er gott og um leið skemmtileg áminning.",
+        # The subject of the next clause, and an indirect question
+        "Kosningalögin kveða á um munurinn megi ekki vera meiri.",
+        "Deilt er um hver réttur þeirra er.",
+        "Það sem hann talaði um kom á óvart.",
+        # A compound that is not in BÍN, and is the same in both cases
+        "Spurningar vöknuðu um titilhugarfar Arsenal.",
+    ):
+        check_sentence(api, s, [])
+    # An infinitive without 'að' is not a noun in the wrong case
+    s = "Ákvörðun um veita leyfi til að breyta húsinu stendur því óhögguð."
+    assert all(a.suggest != "veitu" for a in api.correct(s).sentences[0].annotations)
+
+
 def test_complex_sentences(verbose=False):
     _ = (
         "Drengurinn dreif sig inn þegar hann heyrði í bjöllunni af því að hann "
