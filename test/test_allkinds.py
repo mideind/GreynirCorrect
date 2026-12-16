@@ -1527,17 +1527,61 @@ def test_um_case(verbose=False):
         "Í þetta fer um bolli af hveiti.",
         "Þetta er um tvöföld landsframleiðsla.",
         "Það er gott og um leið skemmtileg áminning.",
-        # The subject of the next clause, and an indirect question
-        "Kosningalögin kveða á um munurinn megi ekki vera meiri.",
+        # An indirect question, and a clause that ends with 'um'
         "Deilt er um hver réttur þeirra er.",
         "Það sem hann talaði um kom á óvart.",
         # A compound that is not in BÍN, and is the same in both cases
         "Spurningar vöknuðu um titilhugarfar Arsenal.",
     ):
         check_sentence(api, s, [])
-    # An infinitive without 'að' is not a noun in the wrong case
-    s = "Ákvörðun um veita leyfi til að breyta húsinu stendur því óhögguð."
+
+
+def test_missing_að_after_um(verbose=False):
+    # 'að' is missing after 'um', in front of an infinitive or a clause. Found
+    # by the grammar rule VillaUmÁnAð where the sentence has no other parse,
+    # and otherwise by PatternMatcher.missing_að_after_um() and um_case()
+    for s, ix in (
+        ("Kosningalögin kveða á um munurinn megi ekki vera meiri.", 3),
+        ("Reglurnar kveða á um munurinn megi ekki vera meiri.", 3),
+        ("Hann talaði um strákurinn væri veikur.", 2),
+        ("Ákvörðun um leikarnir verði ekki haldnir á næsta ári var tekin.", 1),
+        ("Ákvörðun um leikarnir verði ekki haldnir á næsta ári", 1),
+        ("Hann kveðst vongóður um hagsmunagæsla muni skila góðum árangri.", 3),
+        ("Ákvörðun um veita leyfi.", 1),
+        ("Ákvörðun um veita leyfi til að breyta húsinu stendur því óhögguð.", 1),
+        ("Þrýstingur um binda enda á stríðið", 1),
+        ("Hann er sakaður um hafa stolið bílnum.", 3),
+        ("Hann gerðist sekur um hafa stolið bílnum.", 3),
+        ("Hann bað hana um fara út í búð.", 3),
+        ("Við vorum sammála um fara heim.", 3),
+    ):
+        check_sentence(api, s, [(ix, ix, "P_NT_UmÁnAð")])
+        a = api.correct(s).sentences[0].annotations[0]
+        assert a.suggest == "um að"
+    result = api.correct("Ákvörðun um veita leyfi stendur.")
+    assert result.sentences[0].corrected_str(apply_annotations=True) == "Ákvörðun um að veita leyfi stendur."
+    for s in (
+        "Kosningalögin kveða á um að munurinn megi ekki vera meiri.",
+        "Ákvörðun um að veita leyfi stendur.",
+        "Fréttastofu barst ábending um að lögreglubílar væru í götunni.",
+        # 'um' belongs to what comes before it
+        "Forsætisráðherrann lét sér fátt um finnast og kallaði þá hugleysingja.",
+        "Aðeins þeir bestu sem sækja um komast inn í skólana.",
+        "Líkt og Vísir hefur fjallað um hafa átökin haft mikil áhrif.",
+        "Maðurinn sem um ræðir heitir Sölvi.",
+        "Þar um má kenna ýmsu.",
+        # 'átta' is a numeral, not the verb
+        "Um átta tonn af sprengiefni fundust í húsinu.",
+        "Bíllinn valt á hliðina um klukkan átta í kvöld.",
+        "Liðið fékk víti þegar um stundarfjórðungur var liðinn af leiknum.",
+    ):
+        check_sentence(api, s, [])
+    # Not flagged because of 'sem', but no noun in the wrong case ('veitu') either
+    s = "Nefndin sem tók ákvörðun um veita leyfi hefur lokið störfum."
     assert all(a.suggest != "veitu" for a in api.correct(s).sentences[0].annotations)
+    # The grammar rule gives this sentence a parse, but the error is turned
+    # down, since 'Jón' may be what 'um' governs: the sentence is not parsed
+    check_sentence(api, "Hún er viss um Jón komi á morgun.", [(0, 7, "E001")])
 
 
 def test_complex_sentences(verbose=False):

@@ -39,7 +39,9 @@
 
 """
 
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple, Union, cast
+from typing import (
+    Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, Union, cast
+)  # fmt: skip
 
 import json
 import os
@@ -51,6 +53,7 @@ from reynir.bintokenizer import ALL_CASES
 from reynir.matcher import ContextDict
 from reynir.simpletree import SimpleTree
 from reynir.verbframe import VerbErrors, VerbFrame
+from tokenizer import Tok
 
 from reynir_correct.errtokenizer import emulate_case
 
@@ -185,13 +188,16 @@ APPROXIMATED_NOUNS = (
             "áttungur", "bolli", "desilítri", "faðmur", "fermetri", "fimmtungur", "hálftími", "hektari",
             "helft", "kílómetri", "klukka", "klukkustund", "klukkutími", "króna", "lítri", "metri",
             "milljarður", "millimetri", "míla", "poki", "sekúnda", "sentimetri", "sjöttungur",
-            "skammtur", "sólarhringur", "tylft", "þumlungur",
+            "skammtur", "sólarhringur", "stundarfjórðungur", "tylft", "þumlungur",
         )
     )
 )  # fmt: skip
 
 # Pronouns that begin an indirect question: 'Deilt er um hver réttur þeirra er'
 INTERROGATIVE_PRONOUNS = frozenset(("hver", "hvor", "hvaða", "hvílíkur"))
+
+# The explanation of an error where 'að' is missing after 'um'
+MISSING_AÐ_AFTER_UM = "Á eftir forsetningunni 'um' þarf 'að' á undan sögn í nafnhætti eða aukasetningu."
 
 # Verbs and other words that introduce reported speech. Within reported
 # speech, the subjunctive is used in subclauses of every kind ('Hann segir að
@@ -282,6 +288,17 @@ VERBS_BEFORE_OTHER_WORDS = frozenset(
 # Nouns that are definite after the pronoun 'sá' in set phrases ('taka þann
 # kostinn að...', 'hafa þann háttinn á', 'taka þann pólinn í hæðina')
 DEFINITE_AFTER_SÁ = frozenset(("háttur", "kostur", "leið", "póll", "siður", "vegur"))
+
+
+def is_stranded_um(tokens: Sequence[Tok], ix: int) -> bool:
+    """Return True if 'um', the token with index ix, may belong to a word in
+    front of it, so that what comes next is not governed by it: 'Maðurinn sem
+    um ræðir', 'Líkt og Vísir hefur fjallað um hafa átökin...', 'Þar um má
+    kenna ýmsu', 'Hann lét sér fátt um finnast'"""
+    before = [t.txt.lower() for t in tokens[:ix]]
+    if before and before[-1] in ("þar", "hér", "fátt", "lítið", "mikið"):
+        return True
+    return not {"sem", "líkt", "eins", "hvað", "hverju", "hvern", "hverja"}.isdisjoint(before)
 
 
 class IcelandicPlaces:
@@ -2208,6 +2225,9 @@ class PatternMatcher:
         anything but a quantity."""
         if not match.is_terminal or match.text.lower() != "um" or match.tcat not in ("eo", "ao", "fs"):
             return
+        if any(a.code == "P_NT_UmÁnAð" and a.start == match.span[0] for a in self._ann):
+            # The noun is the subject of a clause: 'Ákvörðun um leikarnir verði ekki haldnir'
+            return
         phrase = match.parent
         if phrase is not None and match.tcat == "fs":
             # The grammar rule did find the error, but VillaFsMeðFallstjórn()
@@ -2252,14 +2272,17 @@ class PatternMatcher:
             if after.text.lower() == "af":
                 # A measure: 'um bolli af hveiti'
                 return
-            if (
-                after.tcat == "so"
-                and not {"fh", "vh"}.isdisjoint(after.all_variants)
-                and (before is None or before.tcat != "no")
+            mood = self._finite_mood(after)
+            if mood and (
+                before is None
+                or before.tcat != "no"
+                or (mood == "vh" and all(t.text.lower() != "að" for t in self._terminal_nodes[: before.index]))
             ):
-                # The subject of the verb, after a clause that ends with 'um':
-                # 'Reglurnar kveða á um munurinn megi ekki vera meiri'. (After
-                # a noun, 'um' goes with that: 'Tillagan um aðildarumsóknin var felld')
+                # The subject of the verb, in a clause where 'að' is missing:
+                # 'Reglurnar kveða á um munurinn megi ekki vera meiri'. After
+                # a noun, the phrase goes with that if the verb is in the
+                # indicative: 'Tillagan um aðildarumsóknin var felld'
+                self._annotate_missing_að(match)
                 return
             if (
                 start == end
@@ -2267,8 +2290,8 @@ class PatternMatcher:
                 and "ef" not in after.all_variants
                 and any(m.ofl == "so" and "NH" in m.mark for m in BIN.lookup(words[0].text.lower())[1])
             ):
-                # An infinitive with its object, where 'að' is missing:
-                # 'Ákvörðun um veita leyfi'
+                # An infinitive with its object, not a noun: 'Nefndin sem tók
+                # ákvörðun um veita leyfi'; see missing_að_after_um()
                 return
         if any(a.start <= end and start <= a.end for a in self._ann):
             # The grammar rule has found the error
@@ -2303,6 +2326,81 @@ class PatternMatcher:
                 suggest=suggest,
             )
         )
+
+    @staticmethod
+    def _finite_mood(node: SimpleTree) -> str:
+        """Return 'fh' or 'vh' if a word is a finite verb, or else an empty
+        string. The parser may have taken a form of a common verb
+        for a noun: 'um strákurinn væri veikur'"""
+        if node.tcat == "so":
+            return next((v for v in node.all_variants if v in ("fh", "vh")), "")
+        marks = [m.mark for m in BIN.lookup(node.text)[1] if m.ofl == "so" and m.ord in VERBS_BEFORE_OTHER_WORDS]
+        if any("FH" in m for m in marks):
+            return "fh"
+        return "vh" if any("VH" in m for m in marks) else ""
+
+    def _annotate_missing_að(self, um: SimpleTree) -> None:
+        """Annotate 'um' where 'að' is missing after it"""
+        ix = um.span[0]
+        if is_stranded_um(self._tokens, ix):
+            return
+        if any(a.code == "P_NT_UmÁnAð" and a.start == ix for a in self._ann):
+            return
+        # The clause after 'um' has been parsed as something else: the verb
+        # does not have the subject that it was thought to have
+        self._ann[:] = [a for a in self._ann if a.code != "P_PRED_AGREEMENT" or a.start < ix]
+        self._ann.append(
+            Annotation(
+                start=ix,
+                end=ix,
+                # The same code as for the grammar rule VillaUmÁnAð
+                code="P_NT_UmÁnAð",
+                text=f"Á sennilega að vera '{um.text} að'",
+                detail=MISSING_AÐ_AFTER_UM,
+                original=um.text,
+                suggest=um.text + " að",
+            )
+        )
+
+    @staticmethod
+    def can_govern_um(node: SimpleTree) -> bool:
+        """Return True if 'um' and an infinitive can go with the word in front
+        of it: a noun, a pronoun or an adjective ('ákvörðun um', 'sakar Rússa
+        um', 'sekur um'). After a verb, 'um' may be the last word of a clause."""
+        return node.tcat in ("no", "person", "pfn", "lo") or (node.tcat == "so" and "lhþt" in node.all_variants)
+
+    def missing_að_after_um(self, match: SimpleTree) -> None:
+        """'um' and an infinitive without 'að', where the parser has found a
+        way around the error: the infinitive is also a finite form ('Ákvörðun
+        um veita leyfi', as in 'þeir veita leyfi') and often a noun in the
+        genitive as well ('Hann er sakaður um hafa stolið bílnum', of 'haf')."""
+        if not match.is_terminal or match.text.lower() != "um":
+            return
+        ix = match.span[0]
+        if ix == 0 or ix + 2 >= len(self._tokens):
+            return
+        before = next((t for t in self._terminal_nodes if t.span[1] == ix - 1), None)
+        if before is None or not self.can_govern_um(before):
+            return
+        word, following = self._tokens[ix + 1].txt, self._tokens[ix + 2].txt
+        if not word.isalpha() or not word.islower() or not following.islower():
+            # (A token can be more than one word: 'klukkan átta', '57 milljónir dala')
+            return
+        _, meanings = BIN.lookup(word)
+        if not any(m.ofl == "so" and "NH" in m.mark and "-" not in m.ord for m in meanings):
+            return
+        if any("ÞF" in m.mark or m.ofl in ("ao", "fs", "to", "töl") for m in meanings if m.ofl != "so"):
+            # 'um nýja leið', 'um átta hús'
+            return
+        if any("NF" in m.mark for m in meanings if m.ofl != "so"):
+            # Also a noun in the nominative ('um saga landsins', for
+            # 'sögu'): an infinitive only if an object comes next
+            _, objects = BIN.lookup(following)
+            if any("EF" in m.mark for m in objects) or not any(
+                m.ofl in GENDERS and ("ÞF" in m.mark or "ÞGF" in m.mark) for m in objects
+            ):
+                return
+        self._annotate_missing_að(match)
 
     @staticmethod
     def _is_nominative_after_um(noun: SimpleTree) -> bool:
@@ -4756,6 +4854,15 @@ class PatternMatcher:
                 "vegna",  # Trigger lemma for this pattern
                 "'vegna'",
                 lambda match: self.vegna_case(match),
+                None,
+            )
+        )
+        # 'um' + an infinitive without 'að': 'Ákvörðun um veita leyfi'
+        self.add_pattern(
+            (
+                "um",  # Trigger lemma for this pattern
+                "'um'",
+                lambda match: self.missing_að_after_um(match),
                 None,
             )
         )

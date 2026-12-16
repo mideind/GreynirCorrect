@@ -71,6 +71,8 @@ Other categories currently covered are:
 ||           |  The nominative after 'um' is also found where 'um' can be read as an adverb ('Bókin er um   |
 ||           |  hestur' > 'hest'), but not with a quantity, where it means 'approximately' ('Þetta er um    |
 ||           |  helmingur').                                                                                |
+||           |  ``P_NT_UmÁnAð``: 'að' is missing after 'um', in front of an infinitive or a clause          |
+||           |  ('Ákvörðun um veita leyfi', 'Lögin kveða á um munurinn megi ekki vera meiri' > 'um að').    |
 ||           |  ``P_NT_ÍTölu`` is also given where two persons joined by 'og' have a verb in the singular   |
 ||           |  ('Jón og Gunna fór heim' > 'fóru'). For two nouns it is a warning, ``P_NT_ÍTölu/w``, since  |
 ||           |  the singular is common where the two are thought of as one ('Mikil ró og friður ríkti' >    |

@@ -104,6 +104,10 @@ def test_own_error_rules_appended():
 
 def test_own_error_rules_not_appended_when_engine_defines_them():
     """A rule that the grammar file defines itself is not appended"""
-    grammar = _lines("VillaSambeyging_kk_et/fall → FornafnÓsambeygt_kk_ft\n")
+    grammar = _lines("VillaSambeyging_kk_et/fall → FornafnÓsambeygt_kk_ft\n" "VillaUmÁnAð → 'um:fs'_þf NhRuna\n")
     assert ErrorDetectingGrammar._own_lines(grammar) == []
+    # One that it does not define still is
+    own = ErrorDetectingGrammar._own_lines(grammar[:1])
+    assert "$tag(error) VillaUmÁnAð\n" in own
+    assert not any("VillaSambeyging" in line for line in own)
 

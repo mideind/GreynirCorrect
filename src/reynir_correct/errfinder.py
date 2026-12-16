@@ -53,7 +53,7 @@ from reynir.verbframe import VerbErrors, VerbFrame
 
 from .annotation import Annotation
 from .errtokenizer import emulate_case
-from .pattern import BIN, QUANTITY_NOUNS, PatternMatcher
+from .pattern import BIN, MISSING_AÐ_AFTER_UM, QUANTITY_NOUNS, PatternMatcher, is_stranded_um
 
 
 # Typing stuff
@@ -266,6 +266,10 @@ class ErrorFinder(ParseForestNavigator):
         self._terminal_nodes = sent.terminal_nodes
         # Token spans of noun phrases that are not parsed as they were meant
         self._misparsed: List[Tuple[int, int]] = []
+        # The index of a token where the parse of the sentence depends on an
+        # error that was turned down on a closer look, so that the sentence
+        # has in fact not been parsed
+        self.rejected_at: Optional[int] = None
 
     def run(self) -> Any:
         """Start navigating the deep tree structure of the sentence"""
@@ -657,6 +661,50 @@ class ErrorFinder(ParseForestNavigator):
             original=word,
             suggest=suggest,
         )
+
+    def VillaUmÁnAð(self, txt: str, variants: str, node: Node) -> Optional[AnnotationDict]:
+        # Það vantar 'að' á eftir 'um', t.d. 'ákvörðun um veita leyfi'
+        # The rule is in ErrorDetectingGrammar, see checker.py. It finds the
+        # error where the sentence has no other parse; see also
+        # PatternMatcher.missing_að_after_um()
+        tnode = self._terminal_nodes[node.start]
+        start, _ = tnode.span
+        if is_stranded_um(self._tokens, start) or not self._has_clause_after(start):
+            # The parser had no better reading, but this one is not right either
+            self.rejected_at = start
+            return None
+        return AnnotationDict(
+            text="Á sennilega að vera '{0} að'".format(tnode.text),
+            detail=MISSING_AÐ_AFTER_UM,
+            start=start,
+            end=start,
+            original=tnode.text,
+            suggest=tnode.text + " að",
+        )
+
+    def _has_clause_after(self, ix: int) -> bool:
+        """Return True if what comes after the preposition with index ix is
+        surely an infinitive or the subject of a clause, and not a noun
+        phrase that the preposition governs"""
+        following = [t for t in self._terminal_nodes if t.span[0] > ix][:4]
+        if not following or not following[0].text.islower():
+            return False
+        first = following[0]
+        if first.tcat == "so":
+            before = next((t for t in reversed(self._terminal_nodes) if t.span[1] < ix), None)
+            if before is None or not PatternMatcher.can_govern_um(before):
+                # 'sig létu um dreyma'
+                return False
+            _, entries = BIN.lookup(first.text)
+            return "nh" in first.all_variants and not any(
+                "ÞF" in e.mark or e.ofl in {"ao", "fs", "to", "töl"} for e in entries if e.ofl != "so"
+            )
+        for t in following:
+            if t.tcat == "no":
+                return PatternMatcher._is_nominative_after_um(t)
+            if t.tcat not in {"lo", "fn"}:
+                break
+        return False
 
     @staticmethod
     def _noun_after(tnode: SimpleTree) -> Optional[SimpleTree]:
