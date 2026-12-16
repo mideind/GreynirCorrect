@@ -1554,6 +1554,14 @@ def test_missing_að_after_um(verbose=False):
         ("Hann gerðist sekur um hafa stolið bílnum.", 3),
         ("Hann bað hana um fara út í búð.", 3),
         ("Við vorum sammála um fara heim.", 3),
+        # A name or a pronoun is the subject after an adjective or a verb...
+        ("Hún er viss um Jón komi á morgun.", 3),
+        ("Hún er viss um Jón Sigurðsson komi á morgun.", 3),
+        ("Hún er viss um hann komi á morgun.", 3),
+        ("Hún talaði um Jón kæmi á morgun.", 2),
+        ("Við erum sannfærð um Guðrún vinni kosningarnar.", 3),
+        # ...and after a noun, if it can only be in the nominative
+        ("Fréttir um Sigurður komi á morgun reyndust rangar.", 1),
     ):
         check_sentence(api, s, [(ix, ix, "P_NT_UmÁnAð")])
         a = api.correct(s).sentences[0].annotations[0]
@@ -1570,6 +1578,11 @@ def test_missing_að_after_um(verbose=False):
         "Líkt og Vísir hefur fjallað um hafa átökin haft mikil áhrif.",
         "Maðurinn sem um ræðir heitir Sölvi.",
         "Þar um má kenna ýmsu.",
+        # 'um' governs the name
+        "Umræðan um Jón kom á óvart.",
+        "Hann sagði að umræðan um Jón kæmi á óvart.",
+        "Ef þú ert viss um Jón kemur hann með.",
+        "Þegar talað er um Jón verður hann reiður.",
         # 'átta' is a numeral, not the verb
         "Um átta tonn af sprengiefni fundust í húsinu.",
         "Bíllinn valt á hliðina um klukkan átta í kvöld.",
@@ -1580,8 +1593,13 @@ def test_missing_að_after_um(verbose=False):
     s = "Nefndin sem tók ákvörðun um veita leyfi hefur lokið störfum."
     assert all(a.suggest != "veitu" for a in api.correct(s).sentences[0].annotations)
     # The grammar rule gives this sentence a parse, but the error is turned
-    # down, since 'Jón' may be what 'um' governs: the sentence is not parsed
-    check_sentence(api, "Hún er viss um Jón komi á morgun.", [(0, 7, "E001")])
+    # down, as 'um' governs 'Steraleikana': the sentence counts as not parsed
+    # and no corrections are based on the parse
+    s = (
+        "Umræða um Steraleikana var á sínum stað sú tilraun virðist hafa misheppnast "
+        "hrapallega enda ekki vakið neina sérstaka athygli."
+    )
+    assert [a.code for a in api.correct(s).sentences[0].annotations] == ["E001"]
 
 
 def test_complex_sentences(verbose=False):

@@ -2382,6 +2382,15 @@ class PatternMatcher:
         before = next((t for t in self._terminal_nodes if t.span[1] == ix - 1), None)
         if before is None or not self.can_govern_um(before):
             return
+        after = [t for t in self._terminal_nodes if t.span[0] > ix][:2]
+        if len(after) == 2 and after[0].tcat == "person" and match.tcat in ("eo", "ao"):
+            # 'um' is never an adverb with the name of a person. The name is
+            # the subject of the verb after it: 'Við erum sannfærð um Guðrún
+            # vinni kosningarnar'. (After a noun, 'um' may govern the name:
+            # 'Umræðan um Guðrúnu kom á óvart'; see um_case())
+            if before.tcat == "lo" and self._finite_mood(after[1]):
+                self._annotate_missing_að(match)
+            return
         word, following = self._tokens[ix + 1].txt, self._tokens[ix + 2].txt
         if not word.isalpha() or not word.islower() or not following.islower():
             # (A token can be more than one word: 'klukkan átta', '57 milljónir dala')

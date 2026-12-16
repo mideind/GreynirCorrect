@@ -687,11 +687,24 @@ class ErrorFinder(ParseForestNavigator):
         surely an infinitive or the subject of a clause, and not a noun
         phrase that the preposition governs"""
         following = [t for t in self._terminal_nodes if t.span[0] > ix][:4]
-        if not following or not following[0].text.islower():
+        if not following:
             return False
         first = following[0]
+        before = next((t for t in reversed(self._terminal_nodes) if t.span[1] < ix), None)
+        if first.tcat in {"person", "pfn"}:
+            # After an adjective or a verb, a name or a pronoun with a verb
+            # after it is the subject of that verb: 'viss um Jón komi', 'hún
+            # talaði um Jón kæmi'. After a noun, it
+            # may be what 'um' governs ('umræðan um Jón kom á óvart'), unless
+            # it can only be in the nominative ('fréttir um Sigurður komi').
+            if len(following) < 2 or following[1].tcat != "so":
+                return False
+            if before is not None and before.tcat in {"lo", "so"}:
+                return True
+            return any(self._is_nominative_only(BIN.lookup(part)[1]) for part in first.text.split())
+        if not first.text.islower():
+            return False
         if first.tcat == "so":
-            before = next((t for t in reversed(self._terminal_nodes) if t.span[1] < ix), None)
             if before is None or not PatternMatcher.can_govern_um(before):
                 # 'sig létu um dreyma'
                 return False
