@@ -289,6 +289,14 @@ VERBS_BEFORE_OTHER_WORDS = frozenset(
 # kostinn að...', 'hafa þann háttinn á', 'taka þann pólinn í hæðina')
 DEFINITE_AFTER_SÁ = frozenset(("háttur", "kostur", "leið", "póll", "siður", "vegur"))
 
+# The cases that _annotate_wrong_case() can correct a noun phrase to: the
+# attribute of SimpleTree that gives a word in the case, and the name of the
+# case as it is written in the explanation of the error
+CASE_AFTER_PREPOSITION: Mapping[str, Tuple[str, str]] = {
+    "ef": ("genitive", "eignarfalli"),
+    "þf": ("accusative", "þolfalli"),
+}
+
 
 def is_stranded_um(tokens: Sequence[Tok], ix: int) -> bool:
     """Return True if 'um', the token with index ix, may belong to a word in
@@ -2114,6 +2122,45 @@ class PatternMatcher:
             )
         )
 
+    def _annotate_wrong_case(self, preposition: str, words: Sequence[SimpleTree], case: str) -> None:
+        """Annotate a noun phrase after a preposition that governs another
+        case than the phrase is in. The words are the terminals of the phrase,
+        next to each other in the sentence, and the case is the one that the
+        preposition governs, a key in CASE_AFTER_PREPOSITION."""
+        start, end = words[0].span[0], words[-1].span[1]
+        original = self.span_text(start, end)
+        attribute, case_name = CASE_AFTER_PREPOSITION[case]
+        # An adjective is weak with a definite noun or after a demonstrative pronoun
+        weak = any(
+            (t.tcat == "no" and "gr" in t.all_variants) or (t.tcat == "fn" and t.lemma in ("sá", "þessi", "hinn"))
+            for t in words
+        )
+        forms: List[str] = []
+        for t in words:
+            form = ""
+            if t.tcat == "eo":
+                form = t.text
+            elif t.tcat == "lo" and not {"mst", "est", "esb", "evb"} & set(t.all_variants):
+                agreement = tuple(v for v in t.all_variants if v in ("et", "ft", "kk", "kvk", "hk"))
+                form = self.get_wordform(t.text.lower(), t.lemma, "lo", (case, "fvb" if weak else "fsb") + agreement)
+            forms.append(form or getattr(t, attribute) or t.text)
+        suggest = correct_spaces(" ".join(forms))
+        if suggest == original:
+            return
+        self._ann.append(
+            Annotation(
+                start=start,
+                end=end,
+                # The same code as for the grammar rule VillaFsMeðFallstjórn,
+                # which annotates this error where the parser has no way around it
+                code="P_NT_FsMeðFallstjórn",
+                text=f"Á sennilega að vera '{suggest}'",
+                detail=f"Forsetningin '{preposition}' stýrir {case_name}.",
+                original=original,
+                suggest=suggest,
+            )
+        )
+
     def vegna_case(self, match: SimpleTree) -> None:
         """'vegna' with a noun phrase that is not in the genitive, where the
         parser has found a way around the error. The grammar rule for a
@@ -2186,35 +2233,7 @@ class PatternMatcher:
             # The word can be a genitive, of another noun than the parser
             # chose ('vegna ótta'), or an adverb ('vegna sunnan hvassviðris')
             return
-        start, end = words[0].span[0], noun.span[1]
-        original = self.span_text(start, end)
-        # An adjective is weak with a definite noun or after a demonstrative pronoun
-        weak = "gr" in noun.all_variants or any(t.tcat == "fn" and t.lemma in ("sá", "þessi", "hinn") for t in words)
-        agreement = tuple(v for v in noun.all_variants if v in ("et", "ft", "kk", "kvk", "hk"))
-        forms: List[str] = []
-        for t in words:
-            form = ""
-            if t.tcat == "eo":
-                form = t.text
-            elif t.tcat == "lo" and not {"mst", "est", "esb", "evb"} & set(t.all_variants):
-                form = self.get_wordform(t.text.lower(), t.lemma, "lo", ("ef", "fvb" if weak else "fsb") + agreement)
-            forms.append(form or t.genitive or t.text)
-        suggest = correct_spaces(" ".join(forms))
-        if suggest == original:
-            return
-        self._ann.append(
-            Annotation(
-                start=start,
-                end=end,
-                # The same code as for the grammar rule VillaFsMeðFallstjórn,
-                # which annotates this error where the parser has no way around it
-                code="P_NT_FsMeðFallstjórn",
-                text=f"Á sennilega að vera '{suggest}'",
-                detail="Forsetningin 'vegna' stýrir eignarfalli.",
-                original=original,
-                suggest=suggest,
-            )
-        )
+        self._annotate_wrong_case("vegna", words, "ef")
 
     def um_case(self, match: SimpleTree) -> None:
         """'um' with a noun phrase in the nominative, where the parser has read
@@ -2296,36 +2315,7 @@ class PatternMatcher:
         if any(a.start <= end and start <= a.end for a in self._ann):
             # The grammar rule has found the error
             return
-        original = self.span_text(start, end)
-        # An adjective is weak with a definite noun or after a demonstrative pronoun
-        weak = any("gr" in t.all_variants for t in words if t.tcat == "no") or any(
-            t.tcat == "fn" and t.lemma in ("sá", "þessi", "hinn") for t in words
-        )
-        forms: List[str] = []
-        for t in words:
-            form = ""
-            if t.tcat == "lo":
-                agreement = tuple(v for v in t.all_variants if v in ("et", "ft", "kk", "kvk", "hk"))
-                if not {"mst", "est", "esb", "evb"} & set(t.all_variants):
-                    form = self.get_wordform(
-                        t.text.lower(), t.lemma, "lo", ("þf", "fvb" if weak else "fsb") + agreement
-                    )
-            forms.append(form or t.accusative or t.text)
-        suggest = correct_spaces(" ".join(forms))
-        if suggest == original:
-            return
-        self._ann.append(
-            Annotation(
-                start=start,
-                end=end,
-                # The same code as for the grammar rule VillaFsMeðFallstjórn
-                code="P_NT_FsMeðFallstjórn",
-                text=f"Á sennilega að vera '{suggest}'",
-                detail="Forsetningin 'um' stýrir þolfalli.",
-                original=original,
-                suggest=suggest,
-            )
-        )
+        self._annotate_wrong_case("um", words, "þf")
 
     @staticmethod
     def _finite_mood(node: SimpleTree) -> str:
