@@ -130,6 +130,95 @@ class ErrorDetectingGrammar(BIN_Grammar):
         "    Frumlag_sp_ft/kyn BeygingarliðurMegin_et_sp/kyn",
     }
 
+    # Error rules of GreynirCorrect's own, added to those that the grammar
+    # file has within $if(include_errors). Each is appended to the grammar
+    # text unless the file defines the nonterminal itself, so that a rule
+    # can be moved to the file without a change here.
+    _OWN_PRODUCTIONS: Mapping[str, str] = {
+        # A determiner that is not in the gender, number and case of the
+        # noun that it stands with: 'á þessu tímapunkti', 'hin vestræni
+        # heimur', 'enginn völd'. The grammar file has VillaEinkunn for a
+        # pronoun that differs from its noun in case only ('þessum mann');
+        # this rule is for one that differs in gender or in number, and
+        # may differ in case as well. It is for a few determiners only,
+        # in any form but those that stand on their own
+        # more often than not: the nominative and accusative of the neuter
+        # ('þetta eru mistök', 'ekkert', 'nokkuð', 'bæði'). Other pronouns,
+        # adjectives and numerals stand on their own too often ('hann gaf
+        # mörgum bækur', 'flestir leikaranna'), and with them it is as
+        # often the noun that is wrong ('sólríkur pall').
+        "VillaSambeyging": """
+Einkunn/tala/fall/kyn →
+    > VillaSambeyging/kyn/tala/fall
+
+# Fornafnið er í öðru kyni en nafnorðið, í hvaða tölu og falli sem er
+VillaSambeyging_kk/tala/fall →
+    FornafnÓsambeygt_kvk_et | FornafnÓsambeygt_kvk_ft | FornafnÓsambeygt_hk_et | FornafnÓsambeygt_hk_ft
+
+VillaSambeyging_kvk/tala/fall →
+    FornafnÓsambeygt_kk_et | FornafnÓsambeygt_kk_ft | FornafnÓsambeygt_hk_et | FornafnÓsambeygt_hk_ft
+
+VillaSambeyging_hk/tala/fall →
+    FornafnÓsambeygt_kk_et | FornafnÓsambeygt_kk_ft | FornafnÓsambeygt_kvk_et | FornafnÓsambeygt_kvk_ft
+
+# Fornafnið er í sama kyni og nafnorðið en í annarri tölu
+VillaSambeyging_kk_et/fall → FornafnÓsambeygt_kk_ft
+VillaSambeyging_kk_ft/fall → FornafnÓsambeygt_kk_et
+VillaSambeyging_kvk_et/fall → FornafnÓsambeygt_kvk_ft
+VillaSambeyging_kvk_ft/fall → FornafnÓsambeygt_kvk_et
+VillaSambeyging_hk_et/fall → FornafnÓsambeygt_hk_ft
+VillaSambeyging_hk_ft/fall → FornafnÓsambeygt_hk_et
+
+FornafnÓsambeygt_kk/tala →
+    'þessi:fn'_kk/tala
+    | 'hinn:fn'_kk/tala
+    | 'enginn:fn'_kk/tala
+    | 'nokkur:fn'_kk/tala
+
+FornafnÓsambeygt_kvk/tala →
+    'þessi:fn'_kvk/tala
+    | 'hinn:fn'_kvk/tala
+    | 'enginn:fn'_kvk/tala
+    | 'nokkur:fn'_kvk/tala
+
+FornafnÓsambeygt_hk/tala →
+    'þessi:fn'_hk_þgf/tala
+    | 'þessi:fn'_hk_ef/tala
+    | 'hinn:fn'_hk_þgf/tala
+    | 'hinn:fn'_hk_ef/tala
+    | 'enginn:fn'_hk_þgf/tala
+    | 'enginn:fn'_hk_ef/tala
+    | 'nokkur:fn'_hk_þgf/tala
+    | 'nokkur:fn'_hk_ef/tala
+
+FornafnÓsambeygt_kk_ft → 'báðir:fn'_kk_ft
+FornafnÓsambeygt_kvk_ft → 'báðir:fn'_kvk_ft
+FornafnÓsambeygt_hk_ft → 'báðir:fn'_hk_ft_þgf | 'báðir:fn'_hk_ft_ef
+
+$tag(error) VillaSambeyging/kyn/tala/fall
+$score(-999) VillaSambeyging/kyn/tala/fall
+""",
+        # 'að' is missing after 'um', in front of an infinitive or a clause:
+        # 'ákvörðun um veita leyfi', 'ákvörðun um leikarnir verði ekki haldnir'.
+        # The subject of the clause is in a gender and number where the
+        # nominative can differ from the accusative; otherwise it may as well
+        # be what 'um' governs ('reglur um fyrirtæki verði felldar niður').
+        # ErrorFinder.VillaUmÁnAð() looks at the words themselves.
+        "VillaUmÁnAð": """
+FsMeðFallstjórn →
+    > VillaUmÁnAð
+
+VillaUmÁnAð →
+    'um:fs'_þf NhRuna
+    | 'um:fs'_þf BeygingarliðurÁnUmröðunar_et_p3_kk
+    | 'um:fs'_þf BeygingarliðurÁnUmröðunar_ft_p3_kk
+    | 'um:fs'_þf BeygingarliðurÁnUmröðunar_et_p3_kvk
+
+$tag(error) VillaUmÁnAð
+$score(-999) VillaUmÁnAð
+""",
+    }
+
     def __init__(self) -> None:
         super().__init__()
         # Enable the 'include_errors' condition
@@ -160,18 +249,35 @@ class ErrorDetectingGrammar(BIN_Grammar):
             if name not in defined
         ]
 
+    @classmethod
+    def _own_lines(cls, lines: List[str]) -> List[str]:
+        """Return the lines of GreynirCorrect's own error rules, for
+        those that the given grammar text does not define itself"""
+        defined: set[str] = set()
+        for s in lines:
+            s = s.split("#", 1)[0].rstrip()
+            if s and not s[0].isspace() and "→" in s:
+                # The name of the nonterminal, without its variants
+                defined.add(s.split("→", 1)[0].strip().split("/", 1)[0].split("_", 1)[0])
+        return [
+            line + "\n"
+            for name, production in cls._OWN_PRODUCTIONS.items()
+            if name not in defined
+            for line in production.splitlines()
+        ]
+
     def read(
         self, fname: str, verbose: bool = False, binary_fname: Optional[str] = None
     ) -> None:
-        """Read the grammar from a text file, appending fallback
-        productions for nonterminals that the file references but
-        does not define"""
+        """Read the grammar from a text file, appending GreynirCorrect's
+        own error rules, and fallback productions for nonterminals that
+        the file references but does not define"""
         try:
             with open(fname, "r", encoding="utf-8") as inp:
                 lines = inp.readlines()
         except (IOError, OSError):
             raise GrammarError("Unable to open or read grammar file", fname, 0)
-        lines.extend(self._fallback_lines(lines))
+        lines.extend(self._fallback_lines(lines) + self._own_lines(lines))
         self.read_from_generator(fname, iter(lines), verbose, binary_fname)
 
 
@@ -345,6 +451,26 @@ class GreynirCorrect(Greynir):
             return None
         result = written_out.pop()
         return result[:1].upper() + result[1:] if txt[:1].isupper() else result
+
+    def match_patterns(self, ann: List[Annotation], sent: Sentence) -> None:
+        """Add annotations for questionable patterns in the parse tree of a sentence"""
+        pm = PatternMatcher(ann, sent)
+        # Check whether external tone of voice patterns are given
+        if self.settings.tone_of_voice_patterns.PATH:
+            file_path = self.settings.tone_of_voice_patterns.PATH
+            module_name = os.path.splitext(os.path.basename(file_path))[0]
+            # Import the module
+            spec: Optional[ModuleSpec] = importlib.util.spec_from_file_location(module_name, file_path)
+            if spec is None:
+                raise FileNotFoundError(f"Could not find a spec for module '{module_name}' at '{file_path}'")
+            assert isinstance(spec.loader, Loader)
+            module: ModuleType = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            # Add the external patterns to the pattern matcher
+            module.add_extra_patterns(pm)  # type: ignore # Mypy doesn't know about add_extra_patterns()
+        # Run the pattern matcher on the sentence,
+        # annotating questionable patterns
+        pm.run()
 
     def annotate(self, sent: Sentence) -> List[Annotation]:
         """Returns a list of annotations for a sentence object, containing
@@ -520,47 +646,40 @@ class GreynirCorrect(Greynir):
             )
             ann.append(a)
 
-        elif not parsed:
-            # If the sentence couldn't be parsed,
-            # put an annotation on it as a whole.
-            # In this case, we keep the token-level annotations.
-            err_index = sent.err_index or 0
-            start = max(0, err_index - 1)
-            end = min(len(sent.tokens), err_index + 2)
-            toktext = correct_spaces(" ".join(t.txt for t in sent.tokens[start:end] if t.txt))
-            ann.append(
-                # E001: Unable to parse sentence
-                Annotation(
-                    start=0,
-                    end=len(sent.tokens) - 1,
-                    code="E001",
-                    # Formerly "Málsgreinin fellur ekki að reglum"
-                    text="Ekki tókst að þátta setningu; mögulega felst villa í henni",
-                    detail="Þáttun brást í kringum {0}. tóka ('{1}')".format(err_index + 1, toktext),
-                )
-            )
         else:
-            # Successfully parsed:
-            # Add annotations for error-marked nonterminals from the grammar
-            # found in the parse tree
-            ErrorFinder(ann, sent).run()
-            pm = PatternMatcher(ann, sent)
-            # Check whether external tone of voice patterns are given
-            if self.settings.tone_of_voice_patterns.PATH:
-                file_path = self.settings.tone_of_voice_patterns.PATH
-                module_name = os.path.splitext(os.path.basename(file_path))[0]
-                # Import the module
-                spec: Optional[ModuleSpec] = importlib.util.spec_from_file_location(module_name, file_path)
-                if spec is None:
-                    raise FileNotFoundError(f"Could not find a spec for module '{module_name}' at '{file_path}'")
-                assert isinstance(spec.loader, Loader)
-                module: ModuleType = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(module)
-                # Add the external patterns to the pattern matcher
-                module.add_extra_patterns(pm)  # type: ignore # Mypy doesn't know about add_extra_patterns()
-            # Run the pattern matcher on the sentence,
-            # annotating questionable patterns
-            pm.run()
+            # The token where the parse failed, if it did
+            failed_at: Optional[int] = None if parsed else sent.err_index or 0
+            if parsed:
+                # Add annotations for error-marked nonterminals from the grammar
+                # found in the parse tree
+                num_token_annotations = len(ann)
+                finder = ErrorFinder(ann, sent)
+                finder.run()
+                failed_at = finder.rejected_at
+                if failed_at is not None:
+                    # The parse depends on an error that is not one
+                    del ann[num_token_annotations:]
+            if failed_at is None:
+                # Successfully parsed
+                self.match_patterns(ann, sent)
+            else:
+                # If the sentence couldn't be parsed,
+                # put an annotation on it as a whole.
+                # In this case, we keep the token-level annotations.
+                start = max(0, failed_at - 1)
+                end = min(len(sent.tokens), failed_at + 2)
+                toktext = correct_spaces(" ".join(t.txt for t in sent.tokens[start:end] if t.txt))
+                ann.append(
+                    # E001: Unable to parse sentence
+                    Annotation(
+                        start=0,
+                        end=len(sent.tokens) - 1,
+                        code="E001",
+                        # Formerly "Málsgreinin fellur ekki að reglum"
+                        text="Ekki tókst að þátta setningu; mögulega felst villa í henni",
+                        detail="Þáttun brást í kringum {0}. tóka ('{1}')".format(failed_at + 1, toktext),
+                    )
+                )
         # Sort the annotations by their start token index,
         # and then by decreasing span length
         ann.sort(key=lambda a: (a.start, -a.end))

@@ -1490,6 +1490,118 @@ def test_vegna_case(verbose=False):
         check_sentence(api, s, [])
 
 
+def test_um_case(verbose=False):
+    # 'um' governs the accusative. With the nominative after it, the reading
+    # of 'um' as an adverb ('approximately') used to win over the error rule
+    # (issue #81); these are annotated by PatternMatcher.um_case()
+    for s, start, end, suggest in (
+        ("Bókin er um hestur.", 3, 3, "hest"),
+        ("Bókin er um hestar.", 3, 3, "hesta"),
+        ("Hann talaði um hestur.", 3, 3, "hest"),
+        ("Bókin er um Sigurður.", 3, 3, "Sigurð"),
+        ("Bókin er um gamall hestur.", 3, 4, "gamlan hest"),
+        ("Bókin er um gamli hesturinn.", 3, 4, "gamla hestinn"),
+        ("Bókin er um þessi hestur.", 3, 4, "þennan hest"),
+        ("Sagan er um lítil stelpa sem týndist.", 3, 4, "litla stelpu"),
+        ("Bókin er um hestur og hundur.", 3, 5, "hest og hund"),
+        ("Hér er um misskilningur að ræða.", 3, 3, "misskilning"),
+        ("Tillagan um aðildarumsóknin hlýtur brautargengi.", 2, 2, "aðildarumsóknina"),
+        # The grammar rule finds these, but gives only simple noun phrases
+        ("Ég veit um maður sem getur þetta.", 3, 3, "mann"),
+        ("Ég las bók um hestur og hundur.", 4, 6, "hest og hund"),
+    ):
+        check_sentence(api, s, [(start, end, "P_NT_FsMeðFallstjórn")])
+        a = api.correct(s).sentences[0].annotations[0]
+        assert a.suggest == suggest
+        assert a.detail == "Forsetningin 'um' stýrir þolfalli."
+    for s in (
+        "Bókin er um hest.",
+        "Bókin er um Jón Sigurðsson.",
+        # The adverb, with a quantity
+        "Þetta er um helmingur.",
+        "Um þriðjungur landsins er þakinn skógi.",
+        "Um hálftími var eftir.",
+        "Það er um metri á breidd.",
+        "Það er um hálfur milljarður króna.",
+        "Það er um vika síðan.",
+        "Í þetta fer um bolli af hveiti.",
+        "Þetta er um tvöföld landsframleiðsla.",
+        "Það er gott og um leið skemmtileg áminning.",
+        # An indirect question, and a clause that ends with 'um'
+        "Deilt er um hver réttur þeirra er.",
+        "Það sem hann talaði um kom á óvart.",
+        # A compound that is not in BÍN, and is the same in both cases
+        "Spurningar vöknuðu um titilhugarfar Arsenal.",
+    ):
+        check_sentence(api, s, [])
+
+
+def test_missing_að_after_um(verbose=False):
+    # 'að' is missing after 'um', in front of an infinitive or a clause. Found
+    # by the grammar rule VillaUmÁnAð where the sentence has no other parse,
+    # and otherwise by PatternMatcher.missing_að_after_um() and um_case()
+    for s, ix in (
+        ("Kosningalögin kveða á um munurinn megi ekki vera meiri.", 3),
+        ("Reglurnar kveða á um munurinn megi ekki vera meiri.", 3),
+        ("Hann talaði um strákurinn væri veikur.", 2),
+        ("Ákvörðun um leikarnir verði ekki haldnir á næsta ári var tekin.", 1),
+        ("Ákvörðun um leikarnir verði ekki haldnir á næsta ári", 1),
+        ("Hann kveðst vongóður um hagsmunagæsla muni skila góðum árangri.", 3),
+        ("Ákvörðun um veita leyfi.", 1),
+        ("Ákvörðun um veita leyfi til að breyta húsinu stendur því óhögguð.", 1),
+        ("Þrýstingur um binda enda á stríðið", 1),
+        ("Hann er sakaður um hafa stolið bílnum.", 3),
+        ("Hann gerðist sekur um hafa stolið bílnum.", 3),
+        ("Hann bað hana um fara út í búð.", 3),
+        ("Við vorum sammála um fara heim.", 3),
+        # A name or a pronoun is the subject after an adjective or a verb...
+        ("Hún er viss um Jón komi á morgun.", 3),
+        ("Hún er viss um Jón Sigurðsson komi á morgun.", 3),
+        ("Hún er viss um hann komi á morgun.", 3),
+        ("Hún talaði um Jón kæmi á morgun.", 2),
+        ("Við erum sannfærð um Guðrún vinni kosningarnar.", 3),
+        # ...and after a noun, if it can only be in the nominative
+        ("Fréttir um Sigurður komi á morgun reyndust rangar.", 1),
+    ):
+        check_sentence(api, s, [(ix, ix, "P_NT_UmÁnAð")])
+        a = api.correct(s).sentences[0].annotations[0]
+        assert a.suggest == "um að"
+    result = api.correct("Ákvörðun um veita leyfi stendur.")
+    assert result.sentences[0].corrected_str(apply_annotations=True) == "Ákvörðun um að veita leyfi stendur."
+    for s in (
+        "Kosningalögin kveða á um að munurinn megi ekki vera meiri.",
+        "Ákvörðun um að veita leyfi stendur.",
+        "Fréttastofu barst ábending um að lögreglubílar væru í götunni.",
+        # 'um' belongs to what comes before it
+        "Forsætisráðherrann lét sér fátt um finnast og kallaði þá hugleysingja.",
+        "Aðeins þeir bestu sem sækja um komast inn í skólana.",
+        "Líkt og Vísir hefur fjallað um hafa átökin haft mikil áhrif.",
+        "Maðurinn sem um ræðir heitir Sölvi.",
+        "Þar um má kenna ýmsu.",
+        # 'um' governs the name
+        "Umræðan um Jón kom á óvart.",
+        "Hann sagði að umræðan um Jón kæmi á óvart.",
+        "Ef þú ert viss um Jón kemur hann með.",
+        "Þegar talað er um Jón verður hann reiður.",
+        # 'átta' is a numeral, not the verb
+        "Um átta tonn af sprengiefni fundust í húsinu.",
+        "Bíllinn valt á hliðina um klukkan átta í kvöld.",
+        "Liðið fékk víti þegar um stundarfjórðungur var liðinn af leiknum.",
+    ):
+        check_sentence(api, s, [])
+    # Not flagged because of 'sem', but no noun in the wrong case ('veitu') either
+    s = "Nefndin sem tók ákvörðun um veita leyfi hefur lokið störfum."
+    assert all(a.suggest != "veitu" for a in api.correct(s).sentences[0].annotations)
+    # The grammar rule gives this sentence a parse, but the error is turned
+    # down, as 'um' governs 'Steraleikana': the sentence counts as not parsed
+    # and no corrections are based on the parse
+    s = (
+        "Umræða um Steraleikana var á sínum stað sú tilraun virðist hafa misheppnast "
+        "hrapallega enda ekki vakið neina sérstaka athygli."
+    )
+    assert [a.code for a in api.correct(s).sentences[0].annotations] == ["E001"]
+
+
 def test_complex_sentences(verbose=False):
     _ = (
         "Drengurinn dreif sig inn þegar hann heyrði í bjöllunni af því að hann "

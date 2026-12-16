@@ -39,7 +39,9 @@
 
 """
 
-from typing import Callable, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple, Union, cast
+from typing import (
+    Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, Union, cast
+)  # fmt: skip
 
 import json
 import os
@@ -50,7 +52,8 @@ from reynir import NounPhrase, Sentence, correct_spaces
 from reynir.bintokenizer import ALL_CASES
 from reynir.matcher import ContextDict
 from reynir.simpletree import SimpleTree
-from reynir.verbframe import VerbErrors
+from reynir.verbframe import VerbErrors, VerbFrame
+from tokenizer import Tok
 
 from reynir_correct.errtokenizer import emulate_case
 
@@ -100,6 +103,42 @@ SKIPVARS = frozenset(("op", "subj", "0", "1", "2"))
 # The genders, which are the word categories of nouns in BÍN
 GENDERS = frozenset(("kk", "kvk", "hk"))
 
+# The genders and numbers as they are in the marks of BÍN
+BIN_GENDERS = {"kk": "KK", "kvk": "KVK", "hk": "HK"}
+BIN_NUMBERS = {"et": "ET", "ft": "FT"}
+
+# The cases as they are in the marks of BÍN
+BIN_CASE_MARKS = {"nf": "NF", "þf": "ÞF", "þgf": "ÞGF", "ef": "EF"}
+
+# The verbs whose complement agrees with the subject
+COPULAS = frozenset(("vera", "verða"))
+
+# Nouns of the feminine gender that are used of men as well as women; an
+# adjective may be in the gender of the person ('hetjan var borinn af velli')
+FEMININE_NOUNS_OF_PERSONS = frozenset(
+    ("fyrirmynd", "hetja", "kempa", "lögga", "manneskja", "persóna", "stjarna", "vera")
+)
+
+# Nouns of quantity: what is said of them is often in the number and gender
+# of the noun that they measure ('fjöldi kvenna var neyddur/voru neyddar')
+QUANTITY_NOUNS = frozenset(
+    (
+        "fjórðungur", "fjöldi", "hluti", "helmingur", "hópur", "hundrað", "meirihluti", "milljón",
+        "minnihluti", "par", "prósent", "röð", "tugur", "þorri", "þriðjungur", "þúsund",
+    )
+)  # fmt: skip
+
+# Adjectives that stand for a noun phrase more often than they describe one
+# ('margir voru á vellinum')
+QUANTIFYING_ADJECTIVES = frozenset(
+    ("allur", "annar", "báðir", "einn", "fár", "hálfur", "margur", "nokkur", "samur", "sjálfur", "slíkur", "sumur", "ýmis")
+)
+
+# Prepositions and the infinitive marker after a participle in the neuter
+# singular: the passive has no subject there ('er ráðgert að gefa út',
+# 'varað er við úrkomu', 'unnið hefur verið að því')
+AFTER_IMPERSONAL_PASSIVE = frozenset(("að", "eftir", "frá", "fyrir", "til", "um", "við"))
+
 # Forms of the demonstrative pronoun 'sá' that are personal pronouns as well
 PERSONAL_PRONOUN_FORMS = frozenset(("það", "því", "þess", "þau", "þeir", "þær", "þá", "þeim", "þeirra"))
 
@@ -137,6 +176,28 @@ TIME_NOUNS = frozenset(
         "önn",
     )
 )
+
+# Nouns that 'um' is an adverb with, in the sense of 'approximately', besides
+# the nouns of quantity and time: 'Þetta er um metri á breidd', 'Um hálftími
+# var eftir', 'Þetta var um klukkan sjö'. A compound counts as its last part.
+APPROXIMATED_NOUNS = (
+    QUANTITY_NOUNS
+    | TIME_NOUNS
+    | frozenset(
+        (
+            "áttungur", "bolli", "desilítri", "faðmur", "fermetri", "fimmtungur", "hálftími", "hektari",
+            "helft", "kílómetri", "klukka", "klukkustund", "klukkutími", "króna", "lítri", "metri",
+            "milljarður", "millimetri", "míla", "poki", "sekúnda", "sentimetri", "sjöttungur",
+            "skammtur", "sólarhringur", "stundarfjórðungur", "tylft", "þumlungur",
+        )
+    )
+)  # fmt: skip
+
+# Pronouns that begin an indirect question: 'Deilt er um hver réttur þeirra er'
+INTERROGATIVE_PRONOUNS = frozenset(("hver", "hvor", "hvaða", "hvílíkur"))
+
+# The explanation of an error where 'að' is missing after 'um'
+MISSING_AÐ_AFTER_UM = "Á eftir forsetningunni 'um' þarf 'að' á undan sögn í nafnhætti eða aukasetningu."
 
 # Verbs and other words that introduce reported speech. Within reported
 # speech, the subjunctive is used in subclauses of every kind ('Hann segir að
@@ -227,6 +288,25 @@ VERBS_BEFORE_OTHER_WORDS = frozenset(
 # Nouns that are definite after the pronoun 'sá' in set phrases ('taka þann
 # kostinn að...', 'hafa þann háttinn á', 'taka þann pólinn í hæðina')
 DEFINITE_AFTER_SÁ = frozenset(("háttur", "kostur", "leið", "póll", "siður", "vegur"))
+
+# The cases that _annotate_wrong_case() can correct a noun phrase to: the
+# attribute of SimpleTree that gives a word in the case, and the name of the
+# case as it is written in the explanation of the error
+CASE_AFTER_PREPOSITION: Mapping[str, Tuple[str, str]] = {
+    "ef": ("genitive", "eignarfalli"),
+    "þf": ("accusative", "þolfalli"),
+}
+
+
+def is_stranded_um(tokens: Sequence[Tok], ix: int) -> bool:
+    """Return True if 'um', the token with index ix, may belong to a word in
+    front of it, so that what comes next is not governed by it: 'Maðurinn sem
+    um ræðir', 'Líkt og Vísir hefur fjallað um hafa átökin...', 'Þar um má
+    kenna ýmsu', 'Hann lét sér fátt um finnast'"""
+    before = [t.txt.lower() for t in tokens[:ix]]
+    if before and before[-1] in ("þar", "hér", "fátt", "lítið", "mikið"):
+        return True
+    return not {"sem", "líkt", "eins", "hvað", "hverju", "hvern", "hverja"}.isdisjoint(before)
 
 
 class IcelandicPlaces:
@@ -394,16 +474,19 @@ class PatternMatcher:
     def get_wordform(word: str, lemma: str, cat: str, variants: Iterable[str]) -> str:
         """Get correct wordform from BinPackage,
         given a set of variants"""
-        realvars: Union[Set[str], Iterable[str]]
+        requested: Set[str] = set(variants)
+        realvars: Set[str] = set(requested)
         if cat == "so":
             # Get rid of irrelevant variants for verbs
-            realvars = set(variants) - SKIPVARS
+            realvars -= SKIPVARS
             if "lhþt" not in realvars:
                 # No need for cases if this is not LHÞT
                 realvars -= ALL_CASES
-        else:
-            realvars = variants
         wordforms = BIN.lookup_variants(word, cat, tuple(realvars), lemma=lemma)
+        if cat == "so" and "op" not in requested:
+            # The forms of impersonal use, which do not change by person and
+            # number ('þeim fór fram'), are not what is asked for
+            wordforms = [w for w in wordforms if not w.mark.startswith("OP-")] or wordforms
         if not wordforms:
             return ""
         # Can be many possible word forms; we want the first one in most cases
@@ -1483,7 +1566,6 @@ class PatternMatcher:
             "heyra",
             "kunna",
             "langa",
-            "líka",
             "meina",
             "muna",
             "nenna",
@@ -2040,6 +2122,45 @@ class PatternMatcher:
             )
         )
 
+    def _annotate_wrong_case(self, preposition: str, words: Sequence[SimpleTree], case: str) -> None:
+        """Annotate a noun phrase after a preposition that governs another
+        case than the phrase is in. The words are the terminals of the phrase,
+        next to each other in the sentence, and the case is the one that the
+        preposition governs, a key in CASE_AFTER_PREPOSITION."""
+        start, end = words[0].span[0], words[-1].span[1]
+        original = self.span_text(start, end)
+        attribute, case_name = CASE_AFTER_PREPOSITION[case]
+        # An adjective is weak with a definite noun or after a demonstrative pronoun
+        weak = any(
+            (t.tcat == "no" and "gr" in t.all_variants) or (t.tcat == "fn" and t.lemma in ("sá", "þessi", "hinn"))
+            for t in words
+        )
+        forms: List[str] = []
+        for t in words:
+            form = ""
+            if t.tcat == "eo":
+                form = t.text
+            elif t.tcat == "lo" and not {"mst", "est", "esb", "evb"} & set(t.all_variants):
+                agreement = tuple(v for v in t.all_variants if v in ("et", "ft", "kk", "kvk", "hk"))
+                form = self.get_wordform(t.text.lower(), t.lemma, "lo", (case, "fvb" if weak else "fsb") + agreement)
+            forms.append(form or getattr(t, attribute) or t.text)
+        suggest = correct_spaces(" ".join(forms))
+        if suggest == original:
+            return
+        self._ann.append(
+            Annotation(
+                start=start,
+                end=end,
+                # The same code as for the grammar rule VillaFsMeðFallstjórn,
+                # which annotates this error where the parser has no way around it
+                code="P_NT_FsMeðFallstjórn",
+                text=f"Á sennilega að vera '{suggest}'",
+                detail=f"Forsetningin '{preposition}' stýrir {case_name}.",
+                original=original,
+                suggest=suggest,
+            )
+        )
+
     def vegna_case(self, match: SimpleTree) -> None:
         """'vegna' with a noun phrase that is not in the genitive, where the
         parser has found a way around the error. The grammar rule for a
@@ -2112,35 +2233,197 @@ class PatternMatcher:
             # The word can be a genitive, of another noun than the parser
             # chose ('vegna ótta'), or an adverb ('vegna sunnan hvassviðris')
             return
-        start, end = words[0].span[0], noun.span[1]
-        original = self.span_text(start, end)
-        # An adjective is weak with a definite noun or after a demonstrative pronoun
-        weak = "gr" in noun.all_variants or any(t.tcat == "fn" and t.lemma in ("sá", "þessi", "hinn") for t in words)
-        agreement = tuple(v for v in noun.all_variants if v in ("et", "ft", "kk", "kvk", "hk"))
-        forms: List[str] = []
-        for t in words:
-            form = ""
-            if t.tcat == "eo":
-                form = t.text
-            elif t.tcat == "lo" and not {"mst", "est", "esb", "evb"} & set(t.all_variants):
-                form = self.get_wordform(t.text.lower(), t.lemma, "lo", ("ef", "fvb" if weak else "fsb") + agreement)
-            forms.append(form or t.genitive or t.text)
-        suggest = correct_spaces(" ".join(forms))
-        if suggest == original:
+        self._annotate_wrong_case("vegna", words, "ef")
+
+    def um_case(self, match: SimpleTree) -> None:
+        """'um' with a noun phrase in the nominative, where the parser has read
+        'um' as an adverb and the noun phrase as a complement or a subject:
+        'Bókin er um hestur', like 'Þetta er um helmingur'. As with 'vegna',
+        above, that reading wins over the grammar rule for a preposition with
+        a wrong case. The adverb means 'approximately', and is an error with
+        anything but a quantity."""
+        if not match.is_terminal or match.text.lower() != "um" or match.tcat not in ("eo", "ao", "fs"):
             return
+        if any(a.code == "P_NT_UmÁnAð" and a.start == match.span[0] for a in self._ann):
+            # The noun is the subject of a clause: 'Ákvörðun um leikarnir verði ekki haldnir'
+            return
+        phrase = match.parent
+        if phrase is not None and match.tcat == "fs":
+            # The grammar rule did find the error, but VillaFsMeðFallstjórn()
+            # gives it for a simple noun phrase only, and not for
+            # 'Ég veit um maður sem getur þetta'
+            phrase = phrase.parent
+        if phrase is None:
+            return
+        limit = phrase.span[1]
+        # The words of the noun phrase, up to and including the noun, and
+        # those of a second one that is joined to it: 'um hestur og hundur'
+        words: List[SimpleTree] = []
+        pending: List[SimpleTree] = []
+        last = match.span[1]
+        for t in self._terminal_nodes:
+            if t.span[0] <= match.span[1]:
+                continue
+            if t.span[0] != last + 1 or t.span[1] > limit:
+                break
+            last = t.span[1]
+            pending.append(t)
+            if t.tcat in ("no", "person"):
+                if not self._is_nominative_after_um(t):
+                    break
+                words.extend(pending)
+                pending = []
+            elif t.tcat in ("lo", "fn"):
+                if "nf" not in t.all_variants or t.lemma in INTERROGATIVE_PRONOUNS:
+                    break
+                if t.lemma == "hálfur" or t.lemma.endswith("faldur"):
+                    # A quantity: 'um hálfur milljarður', 'um tvöföld landsframleiðsla'
+                    break
+            elif not (words and len(pending) == 1 and t.text.lower() in ("og", "eða")):
+                break
+        if not words or words[0].text.lower() == "leið":
+            # 'um leið' is an adverb: 'og um leið skemmtileg áminning'
+            return
+        start, end = words[0].span[0], words[-1].span[1]
+        before = next((t for t in reversed(self._terminal_nodes) if t.span[1] < match.span[0]), None)
+        after = next((t for t in self._terminal_nodes if t.span[0] > end), None)
+        if after is not None and after.span[0] == end + 1:
+            if after.text.lower() == "af":
+                # A measure: 'um bolli af hveiti'
+                return
+            mood = self._finite_mood(after)
+            if mood and (
+                before is None
+                or before.tcat != "no"
+                or (mood == "vh" and all(t.text.lower() != "að" for t in self._terminal_nodes[: before.index]))
+            ):
+                # The subject of the verb, in a clause where 'að' is missing:
+                # 'Reglurnar kveða á um munurinn megi ekki vera meiri'. After
+                # a noun, the phrase goes with that if the verb is in the
+                # indicative: 'Tillagan um aðildarumsóknin var felld'
+                self._annotate_missing_að(match)
+                return
+            if (
+                start == end
+                and after.tcat in ("no", "lo", "fn", "pfn", "person", "so")
+                and "ef" not in after.all_variants
+                and any(m.ofl == "so" and "NH" in m.mark for m in BIN.lookup(words[0].text.lower())[1])
+            ):
+                # An infinitive with its object, not a noun: 'Nefndin sem tók
+                # ákvörðun um veita leyfi'; see missing_að_after_um()
+                return
+        if any(a.start <= end and start <= a.end for a in self._ann):
+            # The grammar rule has found the error
+            return
+        self._annotate_wrong_case("um", words, "þf")
+
+    @staticmethod
+    def _finite_mood(node: SimpleTree) -> str:
+        """Return 'fh' or 'vh' if a word is a finite verb, or else an empty
+        string. The parser may have taken a form of a common verb
+        for a noun: 'um strákurinn væri veikur'"""
+        if node.tcat == "so":
+            return next((v for v in node.all_variants if v in ("fh", "vh")), "")
+        marks = [m.mark for m in BIN.lookup(node.text)[1] if m.ofl == "so" and m.ord in VERBS_BEFORE_OTHER_WORDS]
+        if any("FH" in m for m in marks):
+            return "fh"
+        return "vh" if any("VH" in m for m in marks) else ""
+
+    def _annotate_missing_að(self, um: SimpleTree) -> None:
+        """Annotate 'um' where 'að' is missing after it"""
+        ix = um.span[0]
+        if is_stranded_um(self._tokens, ix):
+            return
+        if any(a.code == "P_NT_UmÁnAð" and a.start == ix for a in self._ann):
+            return
+        # The clause after 'um' has been parsed as something else: the verb
+        # does not have the subject that it was thought to have
+        self._ann[:] = [a for a in self._ann if a.code != "P_PRED_AGREEMENT" or a.start < ix]
         self._ann.append(
             Annotation(
-                start=start,
-                end=end,
-                # The same code as for the grammar rule VillaFsMeðFallstjórn,
-                # which annotates this error where the parser has no way around it
-                code="P_NT_FsMeðFallstjórn",
-                text=f"Á sennilega að vera '{suggest}'",
-                detail="Forsetningin 'vegna' stýrir eignarfalli.",
-                original=original,
-                suggest=suggest,
+                start=ix,
+                end=ix,
+                # The same code as for the grammar rule VillaUmÁnAð
+                code="P_NT_UmÁnAð",
+                text=f"Á sennilega að vera '{um.text} að'",
+                detail=MISSING_AÐ_AFTER_UM,
+                original=um.text,
+                suggest=um.text + " að",
             )
         )
+
+    @staticmethod
+    def can_govern_um(node: SimpleTree) -> bool:
+        """Return True if 'um' and an infinitive can go with the word in front
+        of it: a noun, a pronoun or an adjective ('ákvörðun um', 'sakar Rússa
+        um', 'sekur um'). After a verb, 'um' may be the last word of a clause."""
+        return node.tcat in ("no", "person", "pfn", "lo") or (node.tcat == "so" and "lhþt" in node.all_variants)
+
+    def missing_að_after_um(self, match: SimpleTree) -> None:
+        """'um' and an infinitive without 'að', where the parser has found a
+        way around the error: the infinitive is also a finite form ('Ákvörðun
+        um veita leyfi', as in 'þeir veita leyfi') and often a noun in the
+        genitive as well ('Hann er sakaður um hafa stolið bílnum', of 'haf')."""
+        if not match.is_terminal or match.text.lower() != "um":
+            return
+        ix = match.span[0]
+        if ix == 0 or ix + 2 >= len(self._tokens):
+            return
+        before = next((t for t in self._terminal_nodes if t.span[1] == ix - 1), None)
+        if before is None or not self.can_govern_um(before):
+            return
+        after = [t for t in self._terminal_nodes if t.span[0] > ix][:2]
+        if len(after) == 2 and after[0].tcat == "person" and match.tcat in ("eo", "ao"):
+            # 'um' is never an adverb with the name of a person. The name is
+            # the subject of the verb after it: 'Við erum sannfærð um Guðrún
+            # vinni kosningarnar'. (After a noun, 'um' may govern the name:
+            # 'Umræðan um Guðrúnu kom á óvart'; see um_case())
+            if before.tcat == "lo" and self._finite_mood(after[1]):
+                self._annotate_missing_að(match)
+            return
+        word, following = self._tokens[ix + 1].txt, self._tokens[ix + 2].txt
+        if not word.isalpha() or not word.islower() or not following.islower():
+            # (A token can be more than one word: 'klukkan átta', '57 milljónir dala')
+            return
+        _, meanings = BIN.lookup(word)
+        if not any(m.ofl == "so" and "NH" in m.mark and "-" not in m.ord for m in meanings):
+            return
+        if any("ÞF" in m.mark or m.ofl in ("ao", "fs", "to", "töl") for m in meanings if m.ofl != "so"):
+            # 'um nýja leið', 'um átta hús'
+            return
+        if any("NF" in m.mark for m in meanings if m.ofl != "so"):
+            # Also a noun in the nominative ('um saga landsins', for
+            # 'sögu'): an infinitive only if an object comes next
+            _, objects = BIN.lookup(following)
+            if any("EF" in m.mark for m in objects) or not any(
+                m.ofl in GENDERS and ("ÞF" in m.mark or "ÞGF" in m.mark) for m in objects
+            ):
+                return
+        self._annotate_missing_að(match)
+
+    @staticmethod
+    def _is_nominative_after_um(noun: SimpleTree) -> bool:
+        """Return True if a noun after 'um' can only be in the nominative,
+        and is not one that 'um' is used with in the sense of 'approximately'"""
+        if "nf" not in noun.all_variants:
+            return False
+        if noun.lemma.split("-")[-1] in APPROXIMATED_NOUNS:
+            return False
+        for part in noun.text.split():
+            _, meanings = BIN.lookup(part)
+            if any("-" in m.ord for m in meanings):
+                # A compound that is not in BÍN, and may have been divided in
+                # the wrong place ('titilhug-arfar'): go by the longest
+                # last part that is in BÍN ('hugarfar')
+                for i in range(1, len(part) - 2):
+                    _, known = BIN.lookup(part[i:])
+                    if known and not any("-" in m.ord for m in known):
+                        meanings = known
+                        break
+            if not meanings or any("ÞF" in m.mark or m.ofl in ("ao", "fs", "to", "töl") for m in meanings):
+                # Not a known word, or it can be something else than a nominative
+                return False
+        return True
 
     @staticmethod
     def conjunction_words(clause: SimpleTree) -> List[str]:
@@ -2527,6 +2810,590 @@ class PatternMatcher:
                     suggest=emulate_case(suggest, template=so.text) if suggest else None,
                 )
             )
+
+    def nominal_readings(self, head: SimpleTree) -> Set[Tuple[str, str]]:
+        """The genders and numbers that the head of a noun phrase may have,
+        as (gender, number) in the notation of BÍN. An empty gender stands
+        for any gender (the pronouns of the first and the second person).
+        An empty set if they are not known: a name has the gender of what
+        it is the name of ('Williams, sem er þrítug', 'Kólumbía voru frábærir')."""
+        variants = set(head.all_variants)
+        gender = next((BIN_GENDERS[g] for g in GENDERS if g in variants or head.cat == g), "")
+        number = next((BIN_NUMBERS[n] for n in ("et", "ft") if n in variants), "")
+        if not number:
+            return set()
+        result = {(gender, number)}
+        if head.tcat == "pfn":
+            return result
+        if head.tcat != "no" or not gender:
+            return set()
+        word = head.text
+        if word[:1].isupper():
+            if head.index != 0:
+                return set()
+            word = word.lower()
+        case = next((c for c in ("nf", "þf", "þgf", "ef") if c in variants), "nf").upper()
+        _, entries = BIN.lookup(word)
+        readings = {
+            (BIN_GENDERS[e.ofl], "FT" if "FT" in e.mark else "ET")
+            for e in entries
+            if e.ofl in GENDERS and e.mark.startswith(case)
+        }
+        if not readings:
+            return set()
+        return result | readings
+
+    @staticmethod
+    def adjective_readings(word: str) -> Optional[List[Any]]:
+        """The BÍN entries of a word as an adjective or a past participle in
+        the nominative. None if the word may be something else that does not
+        change by gender and number, or is not in BÍN as such a word."""
+        _, entries = BIN.lookup(word)
+        result = []
+        for e in entries:
+            if e.ofl in {"fs", "ao", "st"}:
+                # 'frá', 'frekar'
+                return None
+            if e.ofl == "lo" or (e.ofl == "so" and "LHÞT" in e.mark):
+                if "OBEYGJANLEGT" in e.mark:
+                    return None
+                if "NF" in e.mark:
+                    result.append(e)
+            elif e.ofl == "so" and e.mark == "LH-NT":
+                return None
+        return result or None
+
+    @staticmethod
+    def agreeing_form(entries: List[Any], gender: str, number: str) -> str:
+        """The form of an adjective, given as its BÍN entries, in a
+        gender and number"""
+        for e in entries:
+            parts = e.mark.split("-")
+            if parts[-1][:2] != "NF" or parts[-2] not in BIN_GENDERS.values():
+                continue
+            target = "-".join(parts[:-2] + [gender, "NF" + number])
+            for v in BIN.lookup_variants(e.bmynd, e.ofl, tuple(target.split("-")), lemma=e.ord):
+                if v.mark == target:
+                    return v.bmynd.replace("-", "")
+        return ""
+
+    def agrees_with_outer_noun(self, np: SimpleTree, forms: Set[Tuple[str, str]]) -> bool:
+        """Return True if a noun phrase that the given one is a part of, or
+        one that stands in front of a phrase that it is a part of, has a
+        head noun in one of the given genders and numbers"""
+
+        def agrees(phrase: SimpleTree) -> bool:
+            for ch in phrase.children:
+                if ch.is_terminal and ch.tcat == "no":
+                    variants = set(ch.all_variants)
+                    gender = next((BIN_GENDERS[g] for g in GENDERS if g in variants or ch.cat == g), "")
+                    number = next((BIN_NUMBERS[n] for n in ("et", "ft") if n in variants), "")
+                    if (gender, number) in forms:
+                        return True
+            return False
+
+        node = np
+        parent = np.parent
+        while parent is not None:
+            if parent.match_tag("NP") and agrees(parent):
+                return True
+            for sibling in parent.children:
+                if sibling.span[0] >= node.span[0]:
+                    break
+                if sibling.match_tag("NP") and not sibling.is_terminal and agrees(sibling):
+                    # 'Elsti beitukóngurinn hér við land sem aldursgreindur hefur verið'
+                    return True
+            node = parent
+            parent = parent.parent
+        return False
+
+    @staticmethod
+    def is_participle_of_accusative_verb(entries: List[Any]) -> bool:
+        """Return True if the BÍN entries are those of the past participle
+        of a verb that takes an object in the accusative and not one in the
+        dative or the genitive. The passive of such a verb has a subject
+        that the participle agrees with ('myndin var sýnd'); that of other
+        verbs has none ('ísbúðinni var lokað', 'vitnað var í hann')."""
+        lemmas = {e.ord for e in entries if e.ofl == "so"}
+        frames = VerbFrame.CASE_FRAMES
+        return any(
+            frames.get(lemma + "_þf") and not frames.get(lemma + "_þgf") and not frames.get(lemma + "_ef")
+            for lemma in lemmas
+        )
+
+    def predicate_agreement(self, subj: SimpleTree, vp: SimpleTree, relative: bool = False) -> None:
+        """An adjective or a participle that is the complement of 'vera' or
+        'verða' is to be in the gender and number of the subject:
+        'Stelpurnar voru þreyttur', 'Konan er góður'. The subject is the
+        NP-SUBJ of the clause, or the noun phrase that a relative clause
+        is about."""
+        prd = next((ch for ch in vp.children if ch.match_tag("NP-PRD")), None)
+        if prd is None:
+            return
+        # The verb in front of the complement
+        prd_start = prd.span[0]
+        if subj.match_tag("NP-SUBJ") and subj.span[0] > prd_start:
+            # 'Urðu strax mikilvægt lýðheilsumál': one noun phrase, read as two
+            return
+        verbs = [
+            leaf
+            for ch in vp.children
+            if ch.match_tag("VP") and not ch.is_terminal
+            for leaf in ch.descendants
+            if leaf.is_terminal and leaf.tcat == "so" and leaf.index is not None and leaf.index < prd_start
+        ]
+        if not verbs:
+            # The complement is in front of the verbs: 'göngin sem grafin hafa verið'
+            verbs = [
+                leaf
+                for ch in vp.children
+                if ch.match_tag("VP") and not ch.is_terminal
+                for leaf in ch.descendants
+                if leaf.is_terminal and leaf.tcat == "so" and leaf.index is not None
+            ]
+        if not verbs or max(verbs, key=lambda v: v.index or 0).lemma not in COPULAS:
+            return
+        # The complement: adjectives, with adverbs of degree in front of
+        # them and nothing that they could belong to
+        words = [ch for ch in prd.children if ch.is_terminal]
+        adjectives = [w for w in words if w.tcat == "lo"]
+        if not adjectives or any(w.tcat not in {"lo", "eo", "ao", "st"} for w in words):
+            return
+        if any(w.text[:1].isupper() and w.index != 0 for w in words):
+            # A title: 'Annað lagið er Svo ung og blíð'
+            return
+        if not any(w.tcat == "st" for w in words):
+            # Without a conjunction, the last adjective is the one; those
+            # in front of it are adverbs ('var ítrekað kærður')
+            adjectives = adjectives[-1:]
+        if any(ch.match_tag("NP") for ch in prd.children if not ch.is_terminal):
+            return
+        # The subject: one noun, pronoun or name, in the nominative if it
+        # is the subject of this clause
+        heads = [ch for ch in subj.children if ch.is_terminal and ch.tcat in {"no", "pfn", "person"}]
+        if len(heads) != 1:
+            # A pronoun such as 'allir', or more than one noun or name
+            return
+        if any(
+            ch.tag == "C" or (ch.match_tag("NP") and not ch.match_tag("NP-POSS"))
+            for ch in subj.children
+            if not ch.is_terminal
+        ):
+            # Words joined by 'og', or a phrase in apposition
+            return
+        for poss in subj.children:
+            if poss.is_terminal or not poss.match_tag("NP-POSS"):
+                continue
+            if any(not ch.is_terminal for ch in poss.children):
+                # A clause within the subject: the parse is not to be relied on
+                return
+            if any(ch.text[:1].isupper() and not BIN.lookup(ch.text)[1] for ch in poss.children):
+                # A name that BÍN does not have, taken for a noun and a
+                # phrase in the genitive: 'Mark Webber verður fremstur'
+                return
+        head = heads[0]
+        if any(ch.is_terminal and ch.tcat in {"töl", "to", "tala"} for ch in subj.children):
+            # 'Þrjú prósent eru óákveðin'
+            return
+        if " " in head.text or any(c.isdigit() or c == "%" for c in head.text):
+            # An amount or a percentage: '88% stofnsins', 'átján milljónir króna'
+            return
+        if subj.match_tag("NP-SUBJ") and "nf" not in head.all_variants:
+            return
+        if head.tcat == "pfn" and "hk" in head.all_variants and "et" in head.all_variants:
+            # 'það' stands for many things
+            return
+        readings = self.nominal_readings(head)
+        if not readings:
+            return
+        # The finite verb is in the number of the subject; if it is not,
+        # the fault is not that of the complement alone. That is also so
+        # where a noun of quantity has a verb in the number of what it
+        # counts ('mestur hluti innréttinganna eru nútímalegar'); with a
+        # verb in its own number, the complement is to follow it ('fjöldi
+        # kvenna var neyddar' > 'neyddur')
+        finite = min(verbs, key=lambda v: v.index or 0)
+        finite_number = next((BIN_NUMBERS[n] for n in ("et", "ft") if n in finite.all_variants), "")
+        if finite_number and all(number != finite_number for _, number in readings):
+            return
+        for lo in adjectives:
+            if "nf" not in lo.all_variants or lo.index is None or lo.lemma in QUANTIFYING_ADJECTIVES:
+                continue
+            if getattr(self._tokens[lo.index], "error_code", ""):
+                # The word has been corrected, perhaps wrongly
+                continue
+            if lo.index + 1 < len(self._tokens) and self._tokens[lo.index + 1].txt.lower() in {"og", "eða", "né", "en"}:
+                # The adjective may be the first of two that stand with a
+                # noun: 'sem er rokgjarn og eldfimur vökvi'
+                continue
+            entries = self.adjective_readings(lo.text)
+            if entries is None:
+                continue
+            forms = {(e.mark.split("-")[-2], e.mark.split("-")[-1][2:]) for e in entries}
+            if any((gender or g, number) in forms for gender, number in readings for g, _ in forms):
+                # The form may be in the gender and number of the subject
+                continue
+            if relative and self.agrees_with_outer_noun(subj, forms):
+                # The clause may be about a noun further to the left:
+                # 'afgreiðslusalur félagsins á 2. hæð, sem prýddur er útskurði'
+                continue
+            if len(readings) != 1:
+                continue
+            gender, number = next(iter(readings))
+            if number == "FT" and gender == "KK" and ("HK", "FT") in forms:
+                # Men and women together: 'Foreldrar hans voru trúuð'
+                continue
+            if ("HK", "ET") in forms and lo.index + 1 < len(self._tokens):
+                if self._tokens[lo.index + 1].txt.lower() in AFTER_IMPERSONAL_PASSIVE:
+                    continue
+            if ("HK", "ET") in forms and not self.is_participle_of_accusative_verb(entries):
+                # The neuter singular is the form of an adjective that is
+                # used as an adverb ('Ökumenn eru ekki mikið að virða það')
+                # or stands with a clause, and of a participle that has no
+                # subject to agree with ('Ísbúðinni hefur verið lokað',
+                # where the form of the noun is that of the nominative)
+                continue
+            same_number = any(n == number for _, n in forms)
+            if same_number and head.tcat == "no" and number == "ET":
+                if gender == "KK" and any(g == "KVK" for g, _ in forms):
+                    # A woman who has a title in the masculine gender:
+                    # 'Ráðherra var viðstödd athöfnina'
+                    continue
+                if gender == "KVK" and head.lemma.split("-")[-1] in FEMININE_NOUNS_OF_PERSONS:
+                    continue
+            suggest = self.agreeing_form(entries, gender, number) if gender else ""
+            if suggest == lo.text.lower():
+                continue
+            subject_text = head.tidy_text
+            if suggest:
+                text = "'{0}' á sennilega að vera '{1}', eins og '{2}'".format(lo.tidy_text, suggest, subject_text)
+            else:
+                text = "'{0}' á sennilega að vera í {1} eins og '{2}'".format(
+                    lo.tidy_text, "fleirtölu" if number == "FT" else "eintölu", subject_text
+                )
+            self._ann.append(
+                Annotation(
+                    start=lo.index,
+                    end=lo.index,
+                    code="P_PRED_AGREEMENT",
+                    text=text,
+                    detail=(
+                        "Lýsingarorð og lýsingarháttur sem standa með sögnunum 'vera' og 'verða' "
+                        "eru í sama kyni og sömu tölu og frumlagið."
+                    ),
+                    original=lo.text,
+                    suggest=emulate_case(suggest, template=lo.text) if suggest else None,
+                )
+            )
+
+    @staticmethod
+    def plural_of_verb(word: str, lemma: str, person: str) -> str:
+        """The plural, in the given person ('1P', '2P', '3P'), of a verb form
+        that is a finite one in the singular and nothing else. An empty
+        string if the form is not such a form of the verb."""
+        _, entries = BIN.lookup(word)
+        # (The forms of impersonal use are the same in both numbers)
+        finite = [
+            e.mark.split("-")
+            for e in entries
+            if e.ofl == "so" and e.ord == lemma and not e.mark.startswith("OP-") and ("-FH-" in e.mark or "-VH-" in e.mark)
+        ]
+        if not finite or any(parts[-1] != "ET" for parts in finite):
+            return ""
+        for parts in finite:
+            target = "-".join(parts[:-2] + [person, "FT"])
+            for w in BIN.lookup_variants(word, "so", tuple(target.split("-")), lemma=lemma):
+                if w.mark == target:
+                    return w.bmynd
+        return ""
+
+    @staticmethod
+    def number_of_verb(word: str, lemma: str, number: str) -> str:
+        """The form of a finite verb in the third person in the other
+        number ('ET' or 'FT') than the one it is in. An empty string if
+        the form is not a finite one of that verb in one number only."""
+        _, entries = BIN.lookup(word)
+        finite = [
+            e.mark.split("-")
+            for e in entries
+            if e.ofl == "so" and e.ord == lemma and not e.mark.startswith("OP-") and ("-FH-" in e.mark or "-VH-" in e.mark)
+        ]
+        if not finite or any(parts[-1] == number for parts in finite):
+            return ""
+        for parts in finite:
+            if parts[-2] != "3P":
+                continue
+            target = "-".join(parts[:-1] + [number])
+            for w in BIN.lookup_variants(word, "so", tuple(target.split("-")), lemma=lemma):
+                if w.mark == target:
+                    return w.bmynd
+        return ""
+
+    def number_with_fronted_subject(self, match: SimpleTree) -> None:
+        """'Hækkun skatta hafa mikil áhrif': the verb is in the number of
+        the noun phrase after it, so that the parser takes that one for the
+        subject and the first one for an object in front. If the first one
+        may be in the nominative, and the latter one is an indefinite noun
+        that may be in the case of the object, the verb is in the wrong number."""
+        if match.tag != "IP":
+            # Not an infinitive clause: 'hann segir fólk hafa áhyggjur'
+            return
+        vp = next((ch for ch in match.children if ch.match_tag("VP") and not ch.is_terminal), None)
+        if vp is None:
+            return
+        kids = [ch for ch in vp.children]
+        if len(kids) < 2 or not kids[0].match_tag("NP-OBJ") or not kids[1].match_tag("VP") or kids[1].is_terminal:
+            return
+        obj = kids[0]
+        verbs = [leaf for leaf in kids[1].descendants if leaf.is_terminal]
+        if len(verbs) != 1 or verbs[0].tcat != "so":
+            return
+        so = verbs[0]
+        subj = next((ch for ch in list(match.children) + kids[2:] if ch.match_tag("NP-SUBJ")), None)
+        if subj is None or so.index is None:
+            return
+        if obj.span[0] != 0 or so.index != obj.span[1] + 1 or subj.span[0] != so.index + 1:
+            # Only at the start of the sentence: further in, the parse is
+            # less to be relied on ('til að mynda fólk hafa meiri áhyggjur')
+            return
+        v = set(so.all_variants)
+        if "nh" in v or not ({"fh", "vh"} & v):
+            return
+        case = next((c for c in ("þf", "þgf") if c in v), None)
+        if case is None:
+            return
+        # The first noun phrase: one noun with its modifiers and a phrase
+        # in the genitive, all of which may be in the nominative
+        words = [ch for ch in obj.children if ch.is_terminal]
+        heads = [w for w in words if w.tcat == "no"]
+        if len(heads) != 1 or any(w.tcat not in {"no", "lo", "fn", "gr"} for w in words):
+            return
+        if any(not ch.is_terminal and not ch.match_tag("NP-POSS") for ch in obj.children):
+            return
+        numbers: Set[str] = set()
+        for w in words:
+            _, entries = BIN.lookup(w.text)
+            nominative = {("FT" if "FT" in e.mark else "ET") for e in entries if "NF" in e.mark}
+            if not nominative:
+                return
+            if w is heads[0]:
+                numbers = nominative
+        if len(numbers) != 1:
+            return
+        number = next(iter(numbers))
+        # The latter noun phrase: an indefinite noun that may be in the case of the object
+        subj_words = [ch for ch in subj.children if ch.is_terminal]
+        subj_heads = [w for w in subj_words if w.tcat == "no"]
+        if len(subj_heads) != 1 or any(w.tcat not in {"no", "lo"} for w in subj_words):
+            return
+        head = subj_heads[0]
+        if "gr" in head.all_variants or head.text[:1].isupper():
+            return
+        if any(not ch.is_terminal and ch.match_tag(tag) for ch in subj.children for tag in ("NP", "CP")):
+            # A noun with a phrase in the genitive or a clause is a definite
+            # one, and may well be the subject: 'Athygli vöktu ummæli ráðherrans'
+            return
+        mark = BIN_CASE_MARKS[case]
+        for w in subj_words:
+            _, entries = BIN.lookup(w.text)
+            if not any(mark in e.mark for e in entries):
+                return
+        # 'hefur' is a form of 'hefja' as well, but hardly ever in a text
+        suggest = self.number_of_verb(so.text.lower(), "hafa", number) or self.number_of_verb(
+            so.text.lower(), so.lemma, number
+        )
+        if not suggest or suggest == so.text.lower():
+            return
+        self._ann.append(
+            Annotation(
+                start=so.index,
+                end=so.index,
+                code="P_NT_ÍTölu",
+                text="Sögnin á sennilega að vera í {1}, þ.e. '{0}'".format(
+                    suggest, "eintölu" if number == "ET" else "fleirtölu"
+                ),
+                detail="Frumlagið '{0}' er í {1} og með því á að vera sögn í {1}.".format(
+                    obj.tidy_text, "eintölu" if number == "ET" else "fleirtölu"
+                ),
+                original=so.text,
+                suggest=emulate_case(suggest, template=so.text),
+            )
+        )
+
+    def number_with_persons(self, match: SimpleTree) -> None:
+        """Two persons joined by 'og' are the subject of a verb in the
+        plural: 'Jón og Gunna fór heim'. (Things and notions that are spoken
+        of as one may have a verb in the singular, and the grammar allows
+        that: 'mikil ró og friður ríkti'.)"""
+        vp = next((ch for ch in match.children if ch.match_tag("VP") and not ch.is_terminal), None)
+        if vp is None:
+            return
+        subj = next((ch for ch in match.children if ch.match_tag("NP-SUBJ")), None)
+        fronted = subj is None or subj.span[0] > vp.span[0]
+        if fronted:
+            # The parser may take the two for an object in front of the
+            # verb, and what follows the verb for its subject: 'Jón og
+            # Gunna skoraði mark'
+            subj = next(iter(vp.children), None)
+            if subj is None or not subj.match_tag("NP-OBJ") or subj.span[0] != match.span[0]:
+                return
+        assert subj is not None
+        persons = []
+        for ch in subj.children:
+            if ch.is_terminal and ch.tcat in {"person", "pfn"} and (fronted or "nf" in ch.all_variants):
+                persons.append(ch)
+            elif ch.tag == "C" and ch.text.lower() == "og":
+                continue
+            else:
+                return
+        if len(persons) != 2:
+            return
+        if fronted:
+            # Both are forms of the nominative, and one of them of no other case
+            only_nominative = 0
+            for p in persons:
+                _, entries = BIN.lookup(p.text)
+                cases = {c for e in entries for c in BIN_CASE_MARKS.values() if c in e.mark}
+                if "NF" not in cases:
+                    return
+                if cases == {"NF"}:
+                    only_nominative += 1
+            if not only_nominative:
+                return
+        if any(p.tcat == "pfn" and "hk" in p.all_variants for p in persons):
+            # 'það' is not a person
+            return
+        # The finite verb, which is the first one of the verb phrase
+        so = next(
+            (
+                leaf
+                for ch in vp.children
+                if ch.match_tag("VP") and not ch.is_terminal
+                for leaf in ch.descendants
+                if leaf.is_terminal and leaf.tcat == "so"
+            ),
+            None,
+        )
+        if so is None or so.index is None or so.index != subj.span[1] + 1:
+            return
+        # The person of the verb: the first before the second before the third
+        texts = {p.text.lower() for p in persons if p.tcat == "pfn"}
+        person = "1P" if "ég" in texts else "2P" if "þú" in texts else "3P"
+        suggest = self.plural_of_verb(so.text.lower(), so.lemma, person)
+        if not suggest or suggest == so.text.lower():
+            return
+        self._ann.append(
+            Annotation(
+                start=so.index,
+                end=so.index,
+                code="P_NT_ÍTölu",
+                text="Sögnin á sennilega að vera í fleirtölu, þ.e. '{0}'".format(suggest),
+                detail="Frumlagið '{0}' er tveir einstaklingar og með því á að vera sögn í fleirtölu.".format(
+                    subj.tidy_text
+                ),
+                original=so.text,
+                suggest=emulate_case(suggest, template=so.text),
+            )
+        )
+
+    def number_with_nouns(self, match: SimpleTree) -> None:
+        """Two nouns in the singular joined by 'og' are the subject of a
+        verb in the singular: 'Mikil ró og friður ríkti í salnum'. This is
+        common where the two are thought of as one, but the plural is the
+        rule ('ríktu'), so a warning is given with the plural as a
+        suggestion. Not given where the two may well be one and the same
+        ('stofnandi og forstjóri félagsins er...', 'söngkonan og
+        Íslandsvinurinn Bonnie Tyler er...'): for nouns of the same gender,
+        with a name in the subject or with a complement that follows the verb."""
+        subj = next((ch for ch in match.children if ch.match_tag("NP-SUBJ")), None)
+        vp = next((ch for ch in match.children if ch.match_tag("VP") and not ch.is_terminal), None)
+        if subj is None or vp is None or subj.span[0] > vp.span[0]:
+            return
+        nouns: List[SimpleTree] = []
+        conjunctions = 0
+        for ch in subj.children:
+            if ch.is_terminal:
+                variants = set(ch.all_variants)
+                if ch.tcat == "no" and {"nf", "et"} <= variants:
+                    if len(nouns) != conjunctions:
+                        return
+                    nouns.append(ch)
+                elif ch.tcat not in {"lo", "fn", "gr", "eo"} or "ft" in variants:
+                    return
+            elif ch.tag == "C" and ch.text.lower() == "og":
+                conjunctions += 1
+            elif not ch.match_tag("NP-POSS") or any(not c.is_terminal or c.tcat != "no" for c in ch.children):
+                return
+        if len(nouns) != 2 or conjunctions != 1:
+            return
+        if any(n.text[:1].isupper() and n.index != 0 for n in nouns):
+            return
+        genders = [next((g for g in GENDERS if g in n.all_variants or n.cat == g), "") for n in nouns]
+        if not all(genders) or genders[0] == genders[1]:
+            return
+        if any(ch.match_tag("NP-PRD") for ch in vp.children):
+            return
+        so = next(
+            (
+                leaf
+                for ch in vp.children
+                if ch.match_tag("VP") and not ch.is_terminal
+                for leaf in ch.descendants
+                if leaf.is_terminal and leaf.tcat == "so"
+            ),
+            None,
+        )
+        if so is None or so.index is None or so.index != subj.span[1] + 1:
+            return
+        # 'hefur' is a form of 'hefja' as well, but hardly ever in a text
+        word = so.text.lower()
+        suggest = self.plural_of_verb(word, "hafa", "3P") or self.plural_of_verb(word, so.lemma, "3P")
+        if not suggest or suggest == word:
+            return
+        self._ann.append(
+            Annotation(
+                start=so.index,
+                end=so.index,
+                code="P_NT_ÍTölu",
+                text="Sögnin ætti fremur að vera í fleirtölu, þ.e. '{0}'".format(suggest),
+                detail=(
+                    "Frumlagið '{0}' er tvö nafnorð tengd með 'og', og með því er sögn að jafnaði "
+                    "í fleirtölu, þótt eintala sé algeng þegar orðin eru hugsuð sem ein heild.".format(subj.tidy_text)
+                ),
+                original=so.text,
+                suggest=emulate_case(suggest, template=so.text),
+                is_warning=True,
+            )
+        )
+
+    def predicate_agreement_in_clause(self, match: SimpleTree) -> None:
+        """Check the complement of the clause against its subject"""
+        subj = next((ch for ch in match.children if ch.match_tag("NP-SUBJ")), None)
+        for vp in match.children:
+            if not vp.match_tag("VP") or vp.is_terminal:
+                continue
+            clause_subj = subj or next((ch for ch in vp.children if ch.match_tag("NP-SUBJ")), None)
+            if clause_subj is not None:
+                self.predicate_agreement(clause_subj, vp)
+
+    def predicate_agreement_in_relative_clause(self, match: SimpleTree) -> None:
+        """Check the complement of a relative clause against the noun
+        phrase that the clause is about: 'bókin sem var skrifaður'"""
+        for cp in match.children:
+            if not cp.match_tag("CP-REL"):
+                continue
+            if not any(ch.tag == "C" and ch.text.lower() == "sem" for ch in cp.children):
+                # 'þar sem svartir voru ekki í minnihluta'
+                continue
+            for ip in cp.children:
+                if not ip.match_tag("IP"):
+                    continue
+                if any(ch.match_tag("NP-SUBJ") for ch in ip.descendants if not ch.is_terminal):
+                    # The clause has a subject of its own
+                    continue
+                for vp in ip.children:
+                    if vp.match_tag("VP") and not vp.is_terminal:
+                        self.predicate_agreement(match, vp, relative=True)
 
     def doubledefinite(self, match: SimpleTree) -> None:
         """A definite noun appears with a definite pronoun,
@@ -3605,6 +4472,73 @@ class PatternMatcher:
                 None,
             )
         )
+        # A subject that the parser takes for an object in front of the
+        # verb, since the verb is in the number of the noun after it:
+        # 'Hækkun skatta hafa mikil áhrif' > 'hefur',
+        # 'Nýjar reglur tekur gildi í dag' > 'taka'
+        self.add_pattern(
+            (
+                "",  # No trigger lemma: applies to all sentences
+                "IP > { VP > { NP-OBJ VP } }",
+                lambda match: self.number_with_fronted_subject(match),
+                None,
+            )
+        )
+        # Two persons joined by 'og' with a verb in the singular:
+        # 'Jón og Gunna fór heim' > 'fóru', 'Ég og þú fór heim' > 'fórum'
+        self.add_pattern(
+            (
+                "og",  # Trigger lemma for this pattern
+                "IP > { NP-SUBJ > { C } VP }",
+                lambda match: self.number_with_persons(match),
+                None,
+            )
+        )
+        # ...where the parser takes the two for an object in front of the
+        # verb, and what follows the verb for its subject:
+        # 'Sigurður og Anna keypti hús' > 'keyptu'
+        self.add_pattern(
+            (
+                "og",  # Trigger lemma for this pattern
+                "IP > { VP > { NP-OBJ > { C } VP } }",
+                lambda match: self.number_with_persons(match),
+                None,
+            )
+        )
+        # Two nouns in the singular joined by 'og' with a verb in the
+        # singular (a warning): 'Mikil ró og friður ríkti í salnum' > 'ríktu'
+        self.add_pattern(
+            (
+                "og",  # Trigger lemma for this pattern
+                "IP > { NP-SUBJ > { C } VP }",
+                lambda match: self.number_with_nouns(match),
+                None,
+            )
+        )
+        # An adjective or a participle with 'vera' or 'verða' that is not
+        # in the gender and number of the subject of the clause:
+        # 'Stefnan var tekinn á háskólann' > 'tekin',
+        # 'Kosningar voru haldnir í maí' > 'haldnar',
+        # 'Fjöldi kvenna var neyddar í þrælkun' > 'neyddur'
+        self.add_pattern(
+            (
+                COPULAS,  # Trigger lemmas for this pattern
+                "IP > { VP > { NP-PRD } }",
+                lambda match: self.predicate_agreement_in_clause(match),
+                None,
+            )
+        )
+        # ...or of the noun that a relative clause is about:
+        # 'í fjárhagsupplýsingum flokksins sem birt eru á vefnum' > 'birtar',
+        # 'göngin sem grafinn hafa verið' > 'grafin'
+        self.add_pattern(
+            (
+                COPULAS,  # Trigger lemmas for this pattern
+                "NP > { CP-REL > { IP > { VP > { NP-PRD } } } }",
+                lambda match: self.predicate_agreement_in_relative_clause(match),
+                None,
+            )
+        )
         # Article errors; demonstrative pronouns and nouns with an article
         self.add_pattern(
             (
@@ -3919,6 +4853,24 @@ class PatternMatcher:
                 "vegna",  # Trigger lemma for this pattern
                 "'vegna'",
                 lambda match: self.vegna_case(match),
+                None,
+            )
+        )
+        # 'um' + an infinitive without 'að': 'Ákvörðun um veita leyfi'
+        self.add_pattern(
+            (
+                "um",  # Trigger lemma for this pattern
+                "'um'",
+                lambda match: self.missing_að_after_um(match),
+                None,
+            )
+        )
+        # 'um' + the nominative, read as an adverb: 'Bókin er um hestur'
+        self.add_pattern(
+            (
+                "um",  # Trigger lemma for this pattern
+                "'um'",
+                lambda match: self.um_case(match),
                 None,
             )
         )
